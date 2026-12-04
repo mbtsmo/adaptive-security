@@ -64,7 +64,8 @@ affected coverage when code, configuration, identity or deployed artifacts chang
    isolated local/staging targets, synthetic identities/data and mocked external
    side effects. Never infer authenticated coverage from anonymous rejection.
    Run the /security-review pass in references/SECURITY-REVIEW.md for each
-   security-sensitive change and at the weekly review.
+   security-sensitive change and at the weekly review. Test running sites with
+   the profiles in references/DYNAMIC-TESTING.md, after its detector check.
 5. Prioritize reachable exploitation and high-impact exposure. For a confirmed
    defect, prepare a reproducible regression or document why that is infeasible.
    Before changing affected source, configuration, dependencies or resources,
