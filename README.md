@@ -70,6 +70,16 @@ RUNNER-ASSURANCE.md and SECURITY-REVIEW.md in an isolated disposable project.
 Behaviour varies by model and host; this package has not been validated across
 all assistants. Missing tools or access must be reported, never treated as passes.
 
+## Testing running sites
+
+[DYNAMIC-TESTING.md](references/DYNAMIC-TESTING.md) adds pinned open-source
+scanners for sites you own: Nuclei and testssl.sh run in Claude sessions
+(`scripts/install_dynamic_tools.sh`), and OWASP ZAP runs from GitHub Actions in
+the site's own repository ([template](references/templates/zap-baseline.yml)).
+Live sites get only safe, rate-limited profiles; attack modes run against a
+local build or staging. `scripts/check_dynamic_detectors.sh` proves the
+scanners still detect known problems before a clean result is trusted.
+
 ## Keeping up with Anthropic's /security-review
 
 Anthropic can change `/security-review` in its public repository or in the copy

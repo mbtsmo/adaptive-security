@@ -73,9 +73,10 @@ Check confidentiality, integrity, availability, privacy and financial/resource
 impact. Trace plausible chains across two or more trust boundaries, including
 low-severity issues that combine into a serious path, without crossing scope.
 
-Combine code/configuration review, static/secret/dependency scans, authenticated
-local dynamic tests, bounded fuzz/property-based tests, manual business-logic
-review, controlled failure injection, backup restoration and detection exercises.
+Combine code/configuration review, static/secret/dependency scans, dynamic scans
+(DYNAMIC-TESTING.md), authenticated local dynamic tests, bounded
+fuzz/property-based tests, manual business-logic review, controlled failure
+injection, backup restoration and detection exercises.
 Select methods by applicability, not tool count. A blocked method remains a gap.
 Use reviewed synthetic fixtures; never download malware to production. Purely
 read-only operations can still be expensive: retain request/time/cost bounds.

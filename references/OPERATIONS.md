@@ -6,8 +6,8 @@ Intervals are risk-based defaults, not OWASP mandates.
 | Interval | Work |
 | --- | --- |
 | Daily | Current threats and malware advisories; dependency/source/secret scans; changed attack surface; bounded live checks; available security telemetry; outstanding findings; backup freshness and integrity |
-| 7 days | Full release/security gate, dependency provenance changes, retest fixes and complete a coverage improvement |
-| 30 days | Applicable current stable OWASP ASVS/WSTG assessment and authenticated exploratory tests; refresh catalogue and methods |
+| 7 days | Full release/security gate, dependency provenance changes, weekly safe dynamic profile (DYNAMIC-TESTING.md), retest fixes and complete a coverage improvement |
+| 30 days | Applicable current stable OWASP ASVS/WSTG assessment, authenticated exploratory tests and the deep dynamic profile in isolation; refresh catalogue, methods and tool pins |
 | 90 days | Threat model, IAM/MFA, WAF/rate limits, secrets, cloud permissions, recovery rehearsal, retention and incident response |
 | 365 days | Independent human assessment status and scope review; do not purchase or book automatically |
 | Significant change or relevant urgent threat | Bring affected deeper checks forward at the next available execution; use an existing authorized event trigger where available |
