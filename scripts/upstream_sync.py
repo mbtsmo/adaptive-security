@@ -9,7 +9,8 @@ Tracked sources are pinned in references/upstream/sources.json:
   builtin  The /security-review prompt bundled in Claude Code. Claude Code is
            proprietary, so its text is never written to this repository or to a
            public log. Only the Claude Code version it was read from and a
-           SHA-256 of its normalized body are recorded.
+           SHA-256 of its normalized body (without the closing sentence, which
+           Claude Code chooses at run time) are recorded.
 
 Downloaded code is never executed. Any fetch, integrity, parse or ambiguity
 failure is an error (exit 1), never "unchanged".
@@ -37,9 +38,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = ROOT / "references" / "upstream" / "sources.json"
 
-# The body of the command is hashed from START through END, inclusive.
+# The tracked body of the command runs from START up to its closing sentence
+# END, which is left out: since Claude Code 2.1.329 the closing sentence is
+# chosen at run time and stored apart from the body. Where END is not stored
+# next to the body (2.1.341 and later), the body ends with its last known step,
+# LAST_STEP, provided nothing that looks like another step or section follows.
 START = "You are a senior security engineer conducting a focused security review"
 END = "Your final reply must contain the markdown report and nothing else."
+LAST_STEP = "3. Filter out any vulnerabilities where the sub-task reported a confidence less than 8."
 MAX_BODY_BYTES = 200_000
 MAX_TARBALL_BYTES = 600 * 1024 * 1024
 MIT_MARKERS = ("MIT License", "Permission is hereby granted, free of charge")
@@ -120,19 +126,41 @@ def normalize_body(text):
     return "\n".join(line.rstrip() for line in text.split("\n"))
 
 
+_NEXT_SECTION = re.compile(r"\s*(?:\d+\.\s|[A-Z][A-Z /&-]{3,}:)")
+
+
+def _body_at(data, pos):
+    """Return the normalized body starting at pos, or None if none is there."""
+    end, last = END.encode(), LAST_STEP.encode()
+    stop = data.find(end, pos, pos + MAX_BODY_BYTES)
+    if stop >= 0:
+        raw, tail = data[pos:stop + len(end)], b""
+    else:
+        stop = data.find(last, pos, pos + MAX_BODY_BYTES)
+        if stop < 0:
+            return None
+        stop += len(last)
+        raw, tail = data[pos:stop], data[stop:stop + 200]
+    try:
+        text = normalize_body(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return None
+    if _NEXT_SECTION.match(tail.decode("utf-8", errors="replace")):
+        raise SyncError("the /security-review prompt continues past its last known step; "
+                        "review it manually and update LAST_STEP")
+    cut = text.rfind(END)
+    return (text[:cut] if cut >= 0 else text).rstrip()
+
+
 def extract_bodies(data):
     """Return the distinct normalized command bodies found in a text or binary."""
-    start, end = START.encode(), END.encode()
     bodies = set()
-    pos = data.find(start)
+    pos = data.find(START.encode())
     while pos >= 0:
-        stop = data.find(end, pos)
-        if 0 <= stop and stop - pos <= MAX_BODY_BYTES:
-            try:
-                bodies.add(normalize_body(data[pos:stop + len(end)].decode("utf-8")))
-            except UnicodeDecodeError:
-                pass
-        pos = data.find(start, pos + 1)
+        body = _body_at(data, pos)
+        if body is not None:
+            bodies.add(body)
+        pos = data.find(START.encode(), pos + 1)
     return bodies
 
 

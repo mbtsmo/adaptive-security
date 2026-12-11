@@ -16,14 +16,15 @@
     "builtin": {
       "description": "The /security-review prompt bundled in Claude Code. Proprietary: its text is never stored here, only a SHA-256 of the normalized body.",
       "npm_package": "@anthropic-ai/claude-code-linux-x64",
-      "version": "2.1.284",
-      "body_sha256": "a781b24682c1b58a326c7bae854f66cdc149823f03cfe3fa85100f4093f23ef8",
+      "version": "2.1.341",
+      "body_sha256": "896b0db73692b978d13fe20d95663006fe03e3faaa6fda9e050edb261f470f21",
       "matches_public": false,
-      "retrieved": "2026-09-28",
+      "retrieved": "2026-12-11",
       "known_differences_from_public": [
-        "Observed in Claude Code 2.1.283 through 2.1.329. The DIFF CONTENT step reviews committed changes since the merge base with origin/HEAD only (three-dot diff); the public copy's --merge-base form also includes uncommitted working-tree changes.",
+        "Observed in Claude Code 2.1.283 through 2.1.341. The DIFF CONTENT step reviews committed changes since the merge base with origin/HEAD only (three-dot diff); the public copy's --merge-base form also includes uncommitted working-tree changes.",
         "Outside the hashed body: allowed-tools also grants PowerShell forms of the same read-only git commands, and the command refuses to run outside a git repository.",
-        "From 2.1.329 the closing sentence is chosen at run time (outside the hashed body): as a sub-agent, skill preload or scheduled run it is the published sentence; run directly, some hosts replace it with one asking for two extra host-supplied lines after the report (the binary nearby references a GitHub review-comment endpoint)."
+        "From 2.1.329 the closing sentence is chosen at run time (outside the hashed body): as a sub-agent, skill preload or scheduled run it is the published sentence; run directly, some hosts replace it with one asking for two extra host-supplied lines after the report (the binary nearby references a GitHub review-comment endpoint).",
+        "From 2.1.341 the closing sentence is no longer stored next to the body, so the tracked body (in every version and in the public copy) runs from the opening sentence to the last step and excludes the closing sentence. 2.1.284, 2.1.329 and 2.1.341 hash identically under this rule."
       ]
     }
   }

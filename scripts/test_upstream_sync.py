@@ -10,7 +10,12 @@ from unittest import mock
 
 import upstream_sync as u
 
-BODY = f"{u.START} of the changes.\n\nDIFF:\n!`git diff origin/HEAD...`\n\n{u.END}"
+BODY = f"{u.START} of the changes.\n\nDIFF:\n!`git diff origin/HEAD...`\n\n{u.LAST_STEP}\n\n{u.END}"
+
+
+def canon(text):
+    """The tracked body: normalized, without the closing sentence."""
+    return u.normalize_body(text).split(u.END)[0].rstrip()
 
 
 def sha(text):
@@ -25,11 +30,21 @@ class NormalizeAndExtract(unittest.TestCase):
     def test_closing_sentence_split_into_its_own_constant_rejoins(self):
         split = BODY.replace(u.END, "`,wOs=\"" + u.END)
         self.assertEqual(u.normalize_body(split), u.normalize_body(BODY))
-        self.assertEqual(u.extract_single_body(split.encode(), "t"), u.normalize_body(BODY))
+        self.assertEqual(u.extract_single_body(split.encode(), "t"), canon(BODY))
+
+    def test_closing_sentence_stored_far_away_falls_back_to_last_step(self):
+        # Claude Code 2.1.341: the body runs straight into unrelated strings.
+        stored = BODY.split(u.END)[0].rstrip() + "\n\n--parent-session-id <id>Stopped before"
+        self.assertEqual(u.extract_single_body(stored.encode(), "t"), canon(BODY))
+
+    def test_text_continuing_as_a_new_step_is_an_error(self):
+        grown = BODY.split(u.END)[0].rstrip() + "\n\n4. Post the findings as review comments."
+        with self.assertRaisesRegex(u.SyncError, "past its last known step"):
+            u.extract_single_body(grown.encode(), "t")
 
     def test_single_body_found_in_binary_noise(self):
         data = b"\x00\xff" + BODY.encode() + b"\x00junk"
-        self.assertEqual(u.extract_single_body(data, "t"), u.normalize_body(BODY))
+        self.assertEqual(u.extract_single_body(data, "t"), canon(BODY))
 
     def test_identical_copies_count_once(self):
         self.assertEqual(len(u.extract_bodies((BODY + "\0" + BODY).encode())), 1)
@@ -48,7 +63,7 @@ class NormalizeAndExtract(unittest.TestCase):
 
     def test_undecodable_copy_is_skipped(self):
         broken = BODY.encode().replace(b"DIFF", b"\xff\xfe")
-        self.assertEqual(u.extract_bodies(broken + b"\0" + BODY.encode()), {u.normalize_body(BODY)})
+        self.assertEqual(u.extract_bodies(broken + b"\0" + BODY.encode()), {canon(BODY)})
 
 
 class LockHandling(unittest.TestCase):
@@ -67,7 +82,7 @@ class LockHandling(unittest.TestCase):
                 "vendored_path": "vend/security-review.md", "vendored_license_path": "vend/LICENSE",
                 "retrieved": "2026-01-01",
             },
-            "builtin": {"npm_package": "pkg", "version": "1.0.0", "body_sha256": sha(u.normalize_body(BODY)),
+            "builtin": {"npm_package": "pkg", "version": "1.0.0", "body_sha256": sha(canon(BODY)),
                         "matches_public": True, "retrieved": "2026-01-01"},
         }}
         lock_path = self.tmp / "sources.json"
@@ -109,7 +124,7 @@ class LockHandling(unittest.TestCase):
                                             True, notes))
         builtin = self.lock["sources"]["builtin"]
         self.assertEqual(builtin["version"], "2.0.0")
-        self.assertEqual(builtin["body_sha256"], sha(u.normalize_body(secret_wording)))
+        self.assertEqual(builtin["body_sha256"], sha(canon(secret_wording)))
         self.assertFalse(builtin["matches_public"])
         self.assertNotIn("PROPRIETARY", json.dumps(self.lock) + "\n".join(notes))
 
