@@ -35,6 +35,11 @@ class DynamicPins(unittest.TestCase):
     def test_zap_image_is_pinned_by_digest(self):
         self.assertRegex(ZAP, r"docker_name: \S+@sha256:[0-9a-f]{64}")
 
+    def test_pentagi_is_pinned_to_a_full_commit_and_kept_off_production(self):
+        self.assertRegex(GUIDE, r"`vxcontrol/pentagi` v[0-9.]+, commit `[0-9a-f]{40}`")
+        self.assertIn("never production", GUIDE)
+        self.assertIn("Leave `DOCKER_SOCKET` empty", GUIDE)
+
     def test_zap_template_cannot_write_or_file_issues(self):
         self.assertIn("contents: read", ZAP)
         self.assertIn("allow_issue_writing: false", ZAP)
