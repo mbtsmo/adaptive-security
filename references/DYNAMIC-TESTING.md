@@ -30,6 +30,7 @@ Code plugins) are optional additions; record which tool produced each result.
 | testssl.sh | v3.2.5, commit `4f17be931a9d60f3f987975aea8221f1a8eaf7aa` | GPL-2.0 | Claude session |
 | ZAP baseline action | `zaproxy/action-baseline` v0.15.0, commit `de8ad967d3548d44ef623df22cf95c3b0baf8b25` | Apache-2.0 | GitHub Actions |
 | ZAP full-scan action | `zaproxy/action-full-scan` v0.13.0, commit `3c58388149901b9a03b7718852c5ba889646c27c` | Apache-2.0 | GitHub Actions |
+| PentAGI (open-source edition) | `vxcontrol/pentagi` v2.3.0, commit `bfe9bf15a5748c71d265cad6c1ef8eab293ce98b` | MIT source; EULA v1.0 for the product | Owner's dedicated VM |
 
 `scripts/install_dynamic_tools.sh` installs Nuclei and testssl.sh into
 `$PREFIX` (default `/opt/adaptive-security-tools`). It needs git, Go (which
@@ -46,7 +47,7 @@ Adding that workflow to a repository needs the owner's approval.
 | --- | --- | --- | --- |
 | Daily certificate | Production | Daily | `testssl.sh -S`: certificate, chain and expiry only |
 | Weekly safe | Production, within the approved budget | Weekly | testssl.sh full run; Nuclei safe set; ZAP baseline workflow |
-| Deep | Local build or isolated staging | Monthly and before major releases | ZAP full-scan workflow; Nuclei without the fuzz and intrusive exclusions; an AI pentester if the owner approved its cost |
+| Deep | Local build or isolated staging | Monthly and before major releases | ZAP full-scan workflow; Nuclei without the fuzz and intrusive exclusions; PentAGI (below) or another AI pentester if the owner approved its cost |
 
 Nuclei safe set, about 1,500 signed templates and roughly 30 minutes at one
 request per second:
@@ -64,6 +65,57 @@ testssl.sh full run:
 stops Nuclei from updating itself or its templates during a run; templates
 change only through the pin update below. Bound every invocation with a
 timeout, and treat a timeout, crash or empty output as incomplete.
+
+## PentAGI autonomous pentests
+
+PentAGI is a self-hosted team of AI agents that plans and runs a penetration
+test with 20+ tools in Docker sandboxes and writes a report. It executes real
+exploits, so it belongs to the deep profile only: a local build or isolated
+staging copy with synthetic data, never production, a client network or a
+vendor-hosted service.
+
+Prerequisites, recorded in the programme configuration before the first run:
+
+- The owner has accepted PentAGI's EULA (v1.0, effective 2026-12-02), which
+  limits use to authorized testing and governs the Docker images.
+- A dedicated VM the owner controls (at least 2 vCPU, 4 GB RAM, 20 GB disk)
+  runs the pinned release with Docker Compose. Claude cloud sessions cannot
+  host it: they have no Docker daemon.
+- The owner chose the AI provider and a per-run spending limit. Target data
+  and tool output go to that provider; use one the owner already trusts with
+  the site's code, or a self-hosted model.
+
+Hardening the VM:
+
+- Leave `DOCKER_SOCKET` empty. If sandboxes need Docker, point
+  `DOCKER_INSIDE_HOST` at a separate hardened dind daemon over TLS, as the
+  project's README recommends; a host socket gives the agents the host.
+- Restrict outbound traffic to the staging targets plus the AI provider, image
+  registry and search APIs the owner enabled. The firewall is the real scope
+  control: an instruction in the flow prompt is not.
+- Expose the web UI and API only over TLS behind an access gate (VPN or an
+  identity proxy such as Cloudflare Access), never openly.
+- Create a dedicated API token with the shortest workable expiry. A Claude
+  session receives it as a network secret through its environment's
+  credential store, never in chat, a prompt or a file.
+
+Each run:
+
+1. Confirm the target is an owned staging or local URL in the configuration
+   and that the VM's egress allowlist still matches it.
+2. Create a flow through the REST API (`POST /api/v1/flows`; the OpenAPI UI is
+   at `/api/v1/swagger/index.html`) or the web UI. The prompt names the exact
+   target, the authorized techniques, data that must not be touched and a time
+   limit.
+3. Watch tasks, tool calls and terminal logs (`/api/v1/flows/{id}/tasks/`,
+   `/toolcalls/`, `/termlogs/`); stop the flow on scope drift, damage to
+   shared services or budget overrun.
+4. Download the report (Markdown or PDF) and logs to protected storage outside
+   Git. Confirm each claimed exploit from its evidence, normalize it into
+   programme findings with source `pentagi@v2.3.0` and map it to COVERAGE.md.
+   An agent's claim of success is a lead until its evidence is checked.
+5. Delete the flow's containers and stored artifacts on the VM once the
+   evidence is preserved.
 
 ## Before trusting a clean result
 
@@ -101,3 +153,6 @@ it up, review the diff and record it.
 - A run would exceed the approved request budget: it stops at the budget.
 - A Nuclei match is reported without inspecting the response: it stays a lead,
   not a confirmed finding.
+- A PentAGI flow is pointed at a production host: it is not started.
+- PentAGI reports an exploit with no matching tool output: it stays a lead.
+- The PentAGI VM can reach hosts beyond its allowlist: no flow runs until fixed.
