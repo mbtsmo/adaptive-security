@@ -2,7 +2,7 @@
 
 Git obeys the settings a repository carries, and some of them make it run
 programs. These tests use the real `git` and a stand-in scanner that reads
-history the way Gitleaks does, with `git log -p`.
+history the way Gitleaks does: with `git log -p` and the options it is given.
 """
 
 import json
@@ -23,21 +23,30 @@ from asec.lab import Lab
 
 GIT = shutil.which("git", path=runner.SAFE_PATH)
 
-# Reads history as Gitleaks does and reports one "finding" for each commit it was shown.
+# Reads history as Gitleaks does. It reports one "finding" for each commit it was shown, and one
+# for each line it was shown being added that holds the word the tests plant ("marker").
 SCANNER = '''#!{python}
 import json, os, subprocess, sys
-mode, out, place = sys.argv[1:4]
+mode, seen, place = sys.argv[1:4]
 if mode == "nothing":
     sys.exit(3)
-log = subprocess.run(["git", "-C", place, "log", "-p", "-U0", "--full-history", "--all"],
+options = sys.argv[4].split()
+log = subprocess.run(["git", "-C", place, "log", "-p", "-U0", "--format=commit %H", *options],
                      capture_output=True, text=True)
-with open(os.path.join(out, "seen.json"), "w") as handle:
-    json.dump({{"place": place, "error": log.stderr, "env": dict(os.environ)}}, handle)
-print(json.dumps([{{"rule": "commit", "where": line.split()[1]}} for line in log.stdout.splitlines()
-                  if line.startswith("commit ")]))
+with open(seen, "w") as handle:
+    json.dump({{"place": place, "error": log.stderr, "env": dict(os.environ), "options": options}}, handle)
+found, commit = [], ""
+for line in log.stdout.splitlines():
+    if line.startswith("commit "):
+        commit = line.split()[1]
+        found.append({{"rule": "commit", "where": commit}})
+    elif line.startswith("+") and not line.startswith("+++") and "marker" in line:
+        found.append({{"rule": "line", "where": commit + " " + line[1:].strip()}})
+print(json.dumps(found))
 '''
 PROFILES = [
-    profile_raw("fake-history", argv=["{bin:fake}", "history", "{out}", "{repository}"], parser="fake"),
+    profile_raw("fake-history", parser="fake",
+                argv=["{bin:fake}", "history", "{out}/seen-{n}.json", "{repository}", "{history_options}"]),
     profile_raw("fake-nothing", argv=["{bin:fake}", "nothing", "{out}", "{path}"], parser="fake",
                 nothing_exit_codes=[3]),
 ]
@@ -60,6 +69,15 @@ def git(directory, *arguments, check=True):
          "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "protocol.file.allow=always",
          *arguments],
         check=check, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, env=env)
+
+
+def git_version():
+    return runner._git_version(GIT, {"PATH": runner.SAFE_PATH}, os.sep) if GIT else None
+
+
+# What a merge commit itself changed can only be listed by a Git that has --remerge-diff.
+MODERN = (git_version() or (0, 0)) >= runner.REMERGE_GIT
+OLD_GIT = "cannot show what a merge commit itself changed"
 
 
 @unittest.skipUnless(GIT, "git is not installed")
@@ -98,7 +116,40 @@ class CleanCopyCase(unittest.TestCase):
         return self.lab.run(profile, str(top))
 
     def seen(self, result):
-        return {item["location"] for item in self.lab.findings(result)}
+        return {item["location"] for item in self.lab.findings(result) if item["rule"] == "commit"}
+
+    def lines(self, result):
+        """The planted lines the scanner was shown being added: {text: the commits it was shown in}."""
+        found = {}
+        for item in self.lab.findings(result):
+            if item["rule"] == "line":
+                commit, _, text = item["location"].partition(" ")
+                found.setdefault(text, set()).add(commit)
+        return found
+
+    def warnings(self, result):
+        """The run's warnings, without the one an old Git on this machine always brings."""
+        return [warning for warning in result.warnings if MODERN or OLD_GIT not in warning]
+
+    def recording_git(self):
+        """Put a git in front of the real one that notes each call's arguments, one call to a line."""
+        record = Path(self._temporary.name) / "arguments.txt"
+        directory = Path(self._temporary.name) / "bin"
+        directory.mkdir()
+        (directory / "git").write_text(
+            f'#!/bin/sh\n{{ printf "%s\\t" "$@"; echo; }} >> {record}\nexec {GIT} "$@"\n', encoding="utf-8")
+        os.chmod(directory / "git", 0o755)
+        patcher = mock.patch.object(runner, "SAFE_PATH", f"{directory}:{runner.SAFE_PATH}")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return record
+
+    def write(self, top, name, text, message=None):
+        (top / name).write_text(text, encoding="utf-8")
+        if message:
+            git(top, "add", "-A")
+            git(top, "commit", "-q", "-m", message)
+            return git(top, "rev-parse", "HEAD").stdout.strip()
 
 
 class TheCopy(CleanCopyCase):
@@ -111,9 +162,11 @@ class TheCopy(CleanCopyCase):
         evidence = self.lab.evidence(result)
         self.assertEqual(place, str(evidence / ".home" / "repository.git"))
         self.assertFalse((evidence / ".home").exists(), "the copy of the history was left behind")
+        passes = (1, 2) if MODERN else (1,)
         self.assertEqual(sorted(path.name for path in evidence.iterdir()),
-                         ["seen.json", "stderr-1.txt", "stdout-1.txt"])
-        self.assertEqual(result.warnings, [])
+                         sorted(f"{name}-{n}.{kind}" for n in passes
+                                for name, kind in (("seen", "json"), ("stderr", "txt"), ("stdout", "txt"))))
+        self.assertEqual(self.warnings(result), [])
 
     def test_every_branch_tag_and_detached_head_is_in_the_copy(self):
         top = self.repository()
@@ -142,8 +195,20 @@ class TheCopy(CleanCopyCase):
 
     def test_the_scanner_is_given_no_way_to_the_network_through_git(self):
         result = self.scan(self.repository())
-        seen = json.loads((self.lab.evidence(result) / "seen.json").read_text(encoding="utf-8"))
+        seen = json.loads((self.lab.evidence(result) / "seen-1.json").read_text(encoding="utf-8"))
         self.assertEqual((seen["env"]["GIT_ALLOW_PROTOCOL"], seen["env"]["GIT_TERMINAL_PROMPT"]), ("file", "0"))
+        self.assertEqual((seen["env"]["GIT_NO_LAZY_FETCH"], seen["env"]["GIT_NO_REPLACE_OBJECTS"]), ("1", "1"))
+
+    @unittest.skipUnless(MODERN, "this machine's Git cannot list what a merge commit itself changed")
+    def test_the_scanner_is_run_once_for_each_way_of_listing_the_history(self):
+        result = self.scan(self.repository())
+        evidence = self.lab.evidence(result)
+        options = [json.loads((evidence / f"seen-{n}.json").read_text(encoding="utf-8"))["options"]
+                   for n in (1, 2)]
+        everything = ["--full-history", "--all", "--diff-filter=tuxdb"]     # what Gitleaks asks for by default
+        self.assertEqual(options, [[*everything, "--remerge-diff"],
+                                   [*everything, "--min-parents=3", "--diff-merges=first-parent"]])
+        self.assertEqual([item["status"] for item in result.record["invocations"]], ["completed"] * 2)
 
 
 class SettingsOfTheScannedRepository(CleanCopyCase):
@@ -247,6 +312,258 @@ class WhatIsNotARepositoryOfItsOwn(CleanCopyCase):
         self.assertTrue(any("shallow clone" in warning for warning in result.warnings), result.warnings)
 
 
+class WhatElseAHistoryHolds(CleanCopyCase):
+    """Commits that no branch leads to, and changes that no ordinary listing of commits shows."""
+
+    def test_a_commit_that_was_amended_or_reset_away_is_searched(self):
+        top = self.repository()
+        amended = self.write(top, "a.txt", "marker amended\n", "oops")
+        self.write(top, "a.txt", "nothing here\n")
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "--amend", "-m", "better")
+        dropped = self.write(top, "b.txt", "marker reset\n", "oops again")
+        git(top, "reset", "-q", "--hard", "HEAD~1")
+        self.assertFalse({amended, dropped} & self.commits(top), "the fixture's commits are still on a branch")
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.lines(result), {"marker amended": {amended}, "marker reset": {dropped}})
+        self.assertEqual(self.warnings(result), [])
+        self.assertFalse(list(self.lab.evidence(result).glob("reflog-*")), "scratch files were left behind")
+
+    def test_what_a_linked_worktree_had_checked_out_is_searched(self):
+        top = self.repository()
+        tree = self.outside / "tree"
+        git(top, "worktree", "add", "-q", "--detach", str(tree))
+        only = self.write(tree, "w.txt", "marker worktree\n", "in the worktree")
+        git(tree, "checkout", "-q", "--detach", "HEAD~1")
+        self.assertNotIn(only, self.commits(top))
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.lines(result), {"marker worktree": {only}})
+
+    @unittest.skipUnless(MODERN, "this machine's Git cannot list what a merge commit itself changed")
+    def test_every_stash_is_searched_whatever_it_holds(self):
+        top = self.repository()
+        for name in ("unstaged", "staged", "wide-unstaged", "wide-staged"):
+            self.write(top, f"{name}.txt", "nothing here\n")
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "files")
+        self.write(top, "unstaged.txt", "marker unstaged\n")
+        git(top, "stash", "-q")
+        self.write(top, "staged.txt", "marker staged\n")
+        git(top, "add", "-A")
+        git(top, "stash", "-q")
+        self.write(top, "wide-staged.txt", "marker wide staged\n")
+        git(top, "add", "-A")
+        self.write(top, "wide-unstaged.txt", "marker wide unstaged\n")
+        self.write(top, "wide-untracked.txt", "marker wide untracked\n")
+        git(top, "stash", "-q", "-u")                        # this one has three parents
+        newest = git(top, "rev-parse", "refs/stash").stdout.strip()
+        self.assertEqual(len(git(top, "rev-list", "--parents", "-1", newest).stdout.split()), 4)
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(set(self.lines(result)), {
+            "marker unstaged", "marker staged", "marker wide staged", "marker wide unstaged",
+            "marker wide untracked"})
+        self.assertIn(newest, self.lines(result)["marker wide unstaged"])
+        self.assertEqual(self.warnings(result), [])
+
+    @unittest.skipUnless(MODERN, "this machine's Git cannot list what a merge commit itself changed")
+    def test_what_a_merge_itself_changed_is_searched(self):
+        top = self.repository()
+        git(top, "checkout", "-q", "-b", "side")
+        self.write(top, "side.txt", "marker from the branch\n", "side work")
+        self.write(top, "both.txt", "the side's version\n", "side's both")
+        git(top, "checkout", "-q", "main")
+        self.write(top, "both.txt", "main's version\n", "main's both")
+        self.assertNotEqual(git(top, "merge", "-q", "side", check=False).returncode, 0)     # a conflict
+        self.write(top, "both.txt", "marker settled by hand\n")
+        self.write(top, "extra.txt", "marker slipped into the merge\n")
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "merge side")
+        merge = git(top, "rev-parse", "HEAD").stdout.strip()
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        found = self.lines(result)
+        self.assertEqual(found["marker settled by hand"], {merge})
+        self.assertEqual(found["marker slipped into the merge"], {merge})
+        # What the branch brought in is reported where it was written, and not again at the merge.
+        self.assertEqual(len(found["marker from the branch"]), 1)
+        self.assertNotIn(merge, found["marker from the branch"])
+
+    @unittest.skipUnless(MODERN, "this machine's Git cannot list what a merge commit itself changed")
+    def test_a_merge_of_more_than_two_branches_is_compared_with_its_first_parent(self):
+        top = self.repository()
+        for name in ("one", "two"):
+            git(top, "checkout", "-q", "-b", name, "main")
+            self.write(top, f"{name}.txt", "nothing here\n", name)
+        git(top, "checkout", "-q", "main")
+        self.write(top, "main.txt", "nothing here\n", "main moves on")
+        git(top, "merge", "-q", "--no-commit", "one", "two")
+        self.write(top, "extra.txt", "marker in a wide merge\n")
+        git(top, "add", "-A")
+        git(top, "commit", "-q", "-m", "merge two branches")
+        merge = git(top, "rev-parse", "HEAD").stdout.strip()
+        self.assertEqual(len(git(top, "rev-list", "--parents", "-1", merge).stdout.split()), 4)
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.lines(result), {"marker in a wide merge": {merge}})
+
+    def test_a_commit_that_a_replacement_ref_hides_is_searched_as_it_is(self):
+        top = self.repository()
+        bad = self.write(top, "a.txt", "marker replaced\n", "with the marker")
+        self.write(top, "a.txt", "nothing here\n", "take it out")
+        git(top, "checkout", "-q", "--detach", f"{bad}~1")
+        clean = self.write(top, "a.txt", "nothing here\n", "without the marker")
+        git(top, "checkout", "-q", "main")
+        git(top, "replace", bad, clean)
+        git(top, "reflog", "expire", "--expire=now", "--all")
+        # The control: read in place, the repository shows the replacement and not the commit.
+        self.assertNotIn("marker replaced", git(top, "log", "-p", "--all").stdout)
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.lines(result), {"marker replaced": {bad}})
+        self.assertIn(clean, self.seen(result))                  # the replacement is searched as well
+
+    def test_a_reflog_entry_for_a_commit_that_is_gone_does_not_hide_the_others(self):
+        top = self.repository()
+        dropped = self.write(top, "b.txt", "marker reset\n", "oops")
+        git(top, "reset", "-q", "--hard", "HEAD~1")
+        with open(top / ".git" / "logs" / "HEAD", "a", encoding="utf-8") as log:
+            log.write(f"{'0' * 40} {'ab' * 20} fixture <fixture@example.invalid> 1798000000 +0000\tcommit: gone\n")
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.lines(result), {"marker reset": {dropped}})
+        warnings = self.warnings(result)
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertRegex(warnings[0], r"^1 of the \d+ commits that the repository's reflog names could not be "
+                                      r"copied, so they were not searched")
+        evidence = self.lab.evidence(result)
+        self.assertIn("ab" * 20, (evidence / "reflog-stderr.txt").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(path.name for path in evidence.glob("reflog-*")), ["reflog-stderr.txt"])
+
+    def test_a_reflog_entry_that_names_no_commit_does_not_upset_the_search(self):
+        top = self.repository()
+        tree = git(top, "rev-parse", "HEAD^{tree}").stdout.strip()
+        blob = git(top, "rev-parse", "HEAD:notes.txt").stdout.strip()
+        with open(top / ".git" / "logs" / "HEAD", "a", encoding="utf-8") as log:
+            for value in (tree, blob):
+                log.write(f"{'0' * 40} {value} fixture <fixture@example.invalid> 1 +0000\tx\n")
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.seen(result), self.commits(top))
+        self.assertEqual(self.warnings(result), [])
+
+    def test_no_more_reflog_commits_are_looked_for_than_the_limit(self):
+        top = self.repository(commits=4)
+        with mock.patch.object(runner, "MAX_REFLOG_COMMITS", 2):
+            result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.seen(result), self.commits(top))
+        self.assertTrue(any("names more than 2 commits; only the newest 2 were looked for" in warning
+                            for warning in result.warnings), result.warnings)
+
+    def test_no_more_requests_are_made_than_the_limit(self):
+        top = self.repository(commits=3)
+        kept = self.write(top, "b.txt", "marker reset\n", "oops")
+        git(top, "reset", "-q", "--hard", "HEAD~1")
+        with open(top / ".git" / "logs" / "HEAD", "a", encoding="utf-8") as log:
+            for number in range(1, 9):               # dated long ago, so the real commits are asked for first
+                log.write(f"{'0' * 40} {number:040x} f <f@example.invalid> 1 +0000\tgone\n")
+        record = self.recording_git()
+        with mock.patch.object(runner, "MAX_REFLOG_REQUESTS", 3):
+            result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(sum("\tfetch\t" in line for line in record.read_text(encoding="utf-8").splitlines()), 3)
+        missed = [warning for warning in result.warnings if "could not be copied" in warning]
+        self.assertEqual(len(missed), 1, result.warnings)
+        # Names that were never asked for are counted as not searched, the good ones with the bad.
+        self.assertGreater(int(missed[0].split()[0]), 8)
+        self.assertIn(kept, git(top, "rev-list", "-g", "HEAD").stdout)
+
+    def test_a_reflog_too_large_to_read_is_reported(self):
+        top = self.repository()
+        with mock.patch.object(runner, "MAX_REFLOG_BYTES", 10):
+            result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertTrue(any("reflog files could not be read, or together they are larger than asec reads"
+                            in warning for warning in result.warnings), result.warnings)
+
+
+class ARepositoryThatClaimsToBeAPartialClone(CleanCopyCase):
+    """Git fetches what a partial clone lacks from wherever its settings say, with a program they name."""
+
+    def hostile(self, hidden=True):
+        top = self.repository(commits=1)
+        mark = self.outside / "program-ran"
+        blob = git(top, "rev-parse", "HEAD:notes.txt").stdout.strip()
+        (top / ".git" / "objects" / blob[:2] / blob[2:]).unlink()            # so that something is missing
+        settings = (f'[remote "origin"]\n\turl = {self.outside / "elsewhere"}\n\tpromisor = true\n'
+                    f'\tuploadpack = touch {mark};\n')
+        if hidden:                                           # in a file that the main one only points to
+            (top / ".git" / "more.cfg").write_text(settings, encoding="utf-8")
+            settings = "[include]\n\tpath = more.cfg\n"
+        with open(top / ".git" / "config", "a", encoding="utf-8") as config:
+            config.write(settings)
+        return top, mark
+
+    def clone(self, top, **env):
+        return subprocess.run(
+            [GIT, "clone", "--mirror", "--no-local", "--quiet", "--", str(top / ".git"),
+             str(self.outside / "copy.git")], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120,
+            check=False, env={**runner._base_environment(self.outside), **env})
+
+    def test_copying_it_plainly_would_run_its_program(self):
+        # The control. Git refuses to fetch for a repository it is serving since its 2024 security
+        # releases; GIT_NO_LAZY_FETCH=0 turns that off, which is how an older Git behaves.
+        top, mark = self.hostile()
+        self.clone(top, GIT_NO_LAZY_FETCH="0")
+        self.assertTrue(mark.exists(), "the fixture no longer shows the danger, so the next test proves nothing")
+
+    def test_a_history_scan_does_not_run_it_even_where_git_would(self):
+        top, mark = self.hostile()
+        environment = runner._base_environment
+        with mock.patch.object(runner, "_base_environment",
+                               lambda home: {**environment(home), "GIT_NO_LAZY_FETCH": "0"}):
+            result = self.scan(top)
+        self.assertFalse(mark.exists(), "a program named in the scanned repository's settings was run")
+        self.assertEqual(result.status, "failed")
+        self.assertIn("could not make a clean copy", result.detail)
+        self.assertIn("not allowed", (self.lab.evidence(result) / "clone-stderr.txt").read_text(encoding="utf-8"))
+
+    def test_nor_does_it_with_git_as_it_is(self):
+        top, mark = self.hostile()
+        result = self.scan(top)
+        self.assertFalse(mark.exists(), "a program named in the scanned repository's settings was run")
+        self.assertEqual(result.status, "failed")
+
+    def test_one_that_says_so_openly_is_refused_before_git_is_run(self):
+        top, mark = self.hostile(hidden=False)
+        result = self.scan(top)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("it is a partial clone", result.detail)
+        self.assertIn("scan a full clone instead", result.detail)
+        self.assertFalse(mark.exists())
+        self.assertFalse((self.lab.evidence(result) / "clone-stderr.txt").exists(), "Git was run all the same")
+
+    def test_the_commits_of_a_reflog_are_fetched_with_the_same_care(self):
+        top = self.repository()
+        self.write(top, "b.txt", "marker reset\n", "oops")
+        git(top, "reset", "-q", "--hard", "HEAD~1")
+        record = self.recording_git()
+        directory = record.parent / "bin"
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        fetches = [line.rstrip("\t").split("\t") for line in record.read_text(encoding="utf-8").splitlines()
+                   if "\tfetch\t" in line]
+        self.assertEqual(len(fetches), 1)
+        arguments = fetches[0]
+        self.assertEqual(arguments[arguments.index("--upload-pack") + 1],
+                         f"GIT_ALLOW_PROTOCOL= {directory / 'git'} upload-pack")
+        self.assertEqual(arguments[arguments.index("--") + 1], str(top / ".git"))
+        self.assertTrue(all(":refs/asec/reflog/" in item for item in arguments[arguments.index("--") + 2:]))
+
+
 class WhenTheCopyCannotBeMade(CleanCopyCase):
     def stand_in_git(self, body):
         directory = Path(self._temporary.name) / "bin"
@@ -266,21 +583,42 @@ class WhenTheCopyCannotBeMade(CleanCopyCase):
         self.assertEqual(result.status, "completed", result.detail)
         calls = record.read_text(encoding="utf-8").splitlines()             # the copy, then the scanner's own
         arguments = calls[0].rstrip("\t").split("\t")
-        self.assertEqual(arguments[:5], ["clone", "--mirror", "--no-local", "--quiet", "--"])
-        self.assertEqual(arguments[5], str(top / ".git"))
-        self.assertTrue(arguments[6].endswith("/.home/repository.git"))
-        self.assertEqual(len(arguments), 7)
+        self.assertEqual(arguments[:5], ["clone", "--mirror", "--no-local", "--quiet", "--upload-pack"])
+        # The side that hands the repository over is allowed no transport of its own.
+        self.assertEqual(arguments[5], f"GIT_ALLOW_PROTOCOL= {Path(self._temporary.name) / 'bin' / 'git'} "
+                                       "upload-pack")
+        self.assertEqual(arguments[6:8], ["--", str(top / ".git")])
+        self.assertTrue(arguments[8].endswith("/.home/repository.git"))
+        self.assertEqual(len(arguments), 9)
 
     def test_a_failed_copy_fails_the_run_and_keeps_what_git_said(self):
         top = self.repository()
-        self.stand_in_git("echo 'fatal: detected dubious ownership' >&2; exit 128")
+        self.stand_in_git("echo 'fatal: the repository is damaged' >&2; exit 128")
         result = self.scan(top)
         self.assertEqual(result.status, "failed")
         self.assertIn("could not make a clean copy", result.detail)
         self.assertIn("exit code 128", result.detail)
-        self.assertIn("dubious ownership",
-                      (self.lab.evidence(result) / "clone-stderr.txt").read_text(encoding="utf-8"))
+        self.assertIn("is damaged", (self.lab.evidence(result) / "clone-stderr.txt").read_text(encoding="utf-8"))
         self.assertEqual(result.record["invocations"], [])
+
+    def test_a_repository_that_another_user_owns_is_explained(self):
+        # Git's own advice here is to change a setting in the home directory, which asec does not use.
+        top = self.repository()
+        self.stand_in_git("echo \"fatal: detected dubious ownership in repository at '$7'\" >&2; exit 128")
+        result = self.scan(top)
+        self.assertEqual(result.status, "failed")
+        self.assertIn("another user owns it", result.detail)
+        self.assertIn("as the user who owns the directory", result.detail)
+
+    def test_a_grafts_file_is_named_as_the_reason(self):
+        top = self.repository(commits=3)
+        head = git(top, "rev-parse", "HEAD").stdout.strip()
+        (top / ".git" / "info").mkdir(exist_ok=True)
+        (top / ".git" / "info" / "grafts").write_text(head + "\n", encoding="utf-8")   # HEAD as a first commit
+        result = self.scan(top)
+        self.assertEqual(result.status, "failed", result.detail)
+        self.assertIn("grafts file (info/grafts)", result.detail)
+        self.assertIn("clone-stderr.txt", result.detail)
 
     def test_a_stop_file_stops_the_copy(self):
         top = self.repository()
@@ -309,8 +647,30 @@ class WhenTheCopyCannotBeMade(CleanCopyCase):
         empty.mkdir()
         with mock.patch.object(runner, "SAFE_PATH", str(empty)):
             code = runner._clean_copy(str(top), empty, empty, lambda: None, [])
-        self.assertEqual(code[:2], (None, "failed"))
-        self.assertIn("git was not found", code[2])
+        self.assertEqual(code[:3], (None, None, "failed"))
+        self.assertIn("git was not found", code[3])
+
+    def test_an_older_git_is_used_with_a_warning_about_what_it_cannot_list(self):
+        top = self.repository()
+        self.stand_in_git(f'[ "$1" = "--version" ] && {{ echo "git version 2.34.1"; exit 0; }}\nexec {GIT} "$@"')
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(self.seen(result), self.commits(top))
+        self.assertEqual(len(result.record["invocations"]), 1)
+        seen = json.loads((self.lab.evidence(result) / "seen-1.json").read_text(encoding="utf-8"))
+        self.assertEqual(seen["options"], ["--full-history", "--all", "--diff-filter=tuxdb"])
+        self.assertEqual(len(result.warnings), 1, result.warnings)
+        self.assertIn("this machine's Git is version 2.34. Before 2.36, Git cannot show what a merge commit "
+                      "itself changed", result.warnings[0])
+        self.assertIn("were not searched", result.warnings[0])
+
+    def test_a_git_that_does_not_give_its_version_is_treated_as_old(self):
+        top = self.repository()
+        self.stand_in_git(f'[ "$1" = "--version" ] && exit 0\nexec {GIT} "$@"')
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(len(result.record["invocations"]), 1)
+        self.assertIn("an unknown version", result.warnings[0])
 
 
 class AToolThatFoundNothingToCheck(CleanCopyCase):
@@ -347,6 +707,59 @@ class GitDirectories(unittest.TestCase):
         store, why = runner._git_directory(str(self.root))
         self.assertIsNone(store)
         self.assertIn("not a directory", why)
+
+    def reflog(self, store, name, *entries):
+        path = store / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(f"{before} {after} A Name <a@example.invalid> {when} +0000\tcommit: x\n"
+                                for before, after, when in entries), encoding="utf-8")
+
+    def test_reflog_commits_are_read_newest_first_from_every_reflog(self):
+        store = self.root / "store"
+        zero, a, b, c, d = "0" * 40, "a" * 40, "b" * 40, "c" * 40, "d" * 64
+        self.reflog(store, "logs/HEAD", (zero, a, 100), (a, b, 300))
+        self.reflog(store, "logs/refs/heads/main", (zero, a, 100), (a, b, 300))
+        self.reflog(store, "logs/refs/stash", (zero, d, 200))                # an id of the longer kind
+        self.reflog(store, "worktrees/other/logs/HEAD", (zero, c, 400))
+        (store / "logs" / "junk").write_text("not a reflog line\nshort 12\n\n", encoding="utf-8")
+        # An entry dates both the commit it arrived at and the one it left; ties go by name.
+        self.assertEqual(runner._reflog_ids(str(store)), ([c, a, b, d], False, 0))
+
+    def test_a_name_with_spaces_does_not_confuse_the_reading(self):
+        store = self.root / "store"
+        (store / "logs").mkdir(parents=True)
+        (store / "logs" / "HEAD").write_text(
+            f"{'1' * 40} {'2' * 40} A Person With Many Names <a@example.invalid> 500 +0100\tcommit: message "
+            f"{'3' * 40} tab\tmore\n", encoding="utf-8")
+        self.assertEqual(runner._reflog_ids(str(store)), (["1" * 40, "2" * 40], False, 0))
+
+    def test_reflog_reading_has_limits(self):
+        store = self.root / "store"
+        self.reflog(store, "logs/HEAD", *[("0" * 40, f"{number:040x}", number) for number in range(1, 6)])
+        with mock.patch.object(runner, "MAX_REFLOG_COMMITS", 2):
+            self.assertEqual(runner._reflog_ids(str(store)), ([f"{5:040x}", f"{4:040x}"], True, 0))
+        with mock.patch.object(runner, "MAX_REFLOG_BYTES", 10):
+            self.assertEqual(runner._reflog_ids(str(store)), ([], False, 1))
+        os.symlink(store / "logs" / "HEAD", store / "logs" / "again")
+        self.assertEqual(runner._reflog_ids(str(store))[2], 1)              # a link is not read through
+
+    def test_a_repository_without_reflogs_has_none(self):
+        self.assertEqual(runner._reflog_ids(str(self.root)), ([], False, 0))
+
+    def test_the_serving_command_allows_no_transport_and_quotes_the_program(self):
+        self.assertEqual(runner._serving("/usr/bin/git"), "GIT_ALLOW_PROTOCOL= /usr/bin/git upload-pack")
+        self.assertEqual(runner._serving("/opt/my tools/git"), "GIT_ALLOW_PROTOCOL= '/opt/my tools/git' upload-pack")
+
+    def test_partial_clone_settings_are_recognised_however_they_are_written(self):
+        for text in ('[remote "origin"]\n\tpromisor = true\n', "[extensions]\n\tPartialClone = origin\n",
+                     '[REMOTE "x"]\n  PROMISOR=1\n'):
+            with self.subTest(text=text):
+                top = Path(tempfile.mkdtemp(dir=self.root))
+                (top / ".git").mkdir()
+                (top / ".git" / "config").write_text("[core]\n\tbare = false\n" + text, encoding="utf-8")
+                store, why = runner._git_directory(str(top))
+                self.assertIsNone(store)
+                self.assertIn("partial clone", why)
 
 
 if __name__ == "__main__":

@@ -140,9 +140,12 @@ class CompletedRun(RunnerCase):
         seen = json.loads((self.lab.evidence(result) / "env.json").read_text(encoding="utf-8"))
         self.assertEqual(set(seen["env"]) - {"LC_CTYPE"},
                          {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "NO_COLOR", "FAKE_HOME",
-                          "GIT_TERMINAL_PROMPT", "GIT_ALLOW_PROTOCOL"})
-        # Git, if a tool runs it, may not ask for a password or fetch anything over the network.
+                          "GIT_TERMINAL_PROMPT", "GIT_ALLOW_PROTOCOL", "GIT_NO_LAZY_FETCH",
+                          "GIT_NO_REPLACE_OBJECTS"})
+        # Git, if a tool runs it, may not ask for a password or fetch anything over the network, may not
+        # fetch what a repository lacks, and shows commits as they are, not as replacement refs say.
         self.assertEqual((seen["env"]["GIT_TERMINAL_PROMPT"], seen["env"]["GIT_ALLOW_PROTOCOL"]), ("0", "file"))
+        self.assertEqual((seen["env"]["GIT_NO_LAZY_FETCH"], seen["env"]["GIT_NO_REPLACE_OBJECTS"]), ("1", "1"))
         self.assertEqual(seen["env"]["PATH"], runner.SAFE_PATH)
         self.assertEqual(seen["env"]["HOME"], str(self.lab.evidence(result) / ".home"))
         self.assertEqual(seen["env"]["FAKE_HOME"], seen["env"]["HOME"])

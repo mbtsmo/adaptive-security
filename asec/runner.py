@@ -21,7 +21,9 @@ import glob
 import ipaddress
 import math
 import os
+import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -42,6 +44,22 @@ PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http
                    "SSL_CERT_FILE", "SSL_CERT_DIR")
 MAX_OUTPUT_BYTES = 512 * 1024 * 1024
 MAX_FILES = 2000
+# A history scan also searches the commits that a repository's reflogs remember: no more than this
+# many, read from no more than this many bytes of reflog, and copied in no more than this many requests.
+MAX_REFLOG_COMMITS = 5000
+MAX_REFLOG_BYTES = 32 * 1024 * 1024
+MAX_REFLOG_REQUESTS = 200
+REFLOG_BATCH = 1000
+# How a history scanner is to list commits: every commit that any ref leads to. These are the
+# options Gitleaks uses when it is given none.
+HISTORY_OPTIONS = "--full-history --all --diff-filter=tuxdb"
+# What a merge commit itself changed is not in that listing. From this version of Git it can be:
+# --remerge-diff shows how a merge of two parents differs from merging them mechanically, and a
+# second pass compares each commit with more than two parents (a merge of several branches, or a
+# stash made with -u) with its first parent.
+REMERGE_GIT = (2, 36)
+HISTORY_PASSES = (" --remerge-diff", " --min-parents=3 --diff-merges=first-parent")
+_OBJECT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
 POLL_SECONDS = 0.25
 SUPERVISOR = Path(__file__).resolve().parent / "supervise.py"
 
@@ -241,9 +259,15 @@ def _build(profile, values, target, warnings):
 
 
 def _base_environment(home):
-    """What every tool starts with. Git, when a tool runs it, never asks questions and stays off the network."""
+    """What every tool starts with.
+
+    Git, when a tool runs it, never asks questions, stays off the network, does
+    not fetch objects that a repository lacks, and shows each commit as it is
+    rather than as a replacement ref says to show it.
+    """
     return {"PATH": SAFE_PATH, "HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC",
-            "TMPDIR": str(home / "tmp"), "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file"}
+            "TMPDIR": str(home / "tmp"), "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file",
+            "GIT_NO_LAZY_FETCH": "1", "GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 def _environment(profile, values, home):
@@ -356,6 +380,12 @@ def _git_directory(top):
         if Path(store, "objects", "info", "alternates").read_text(encoding="utf-8", errors="replace").strip():
             return None, ("it borrows its history from another repository (objects/info/alternates); "
                           "scan a full clone instead")
+    with contextlib.suppress(OSError), open(os.path.join(store, "config"), encoding="utf-8",
+                                            errors="replace") as settings:
+        said = settings.read(4 * 1024 * 1024).lower()
+        if "promisor" in said or "partialclone" in said:
+            return None, ("it is a partial clone, which does not hold all of its history: Git would fetch the "
+                          "rest from wherever its settings say; scan a full clone instead")
     for directory, folders, files in os.walk(store):
         for name in (*folders, *files):
             path = os.path.join(directory, name)
@@ -379,6 +409,106 @@ def _ref_names(store):
     return names
 
 
+def _reflog_ids(store):
+    """The commits that the repository's reflogs name, newest first, read from its files.
+
+    A reflog remembers commits that no branch leads to any more: one that was
+    amended or reset away, every stash but the newest, and what a linked
+    worktree had checked out. Returns (ids, more, unread): `more` says that
+    there were over MAX_REFLOG_COMMITS and only the newest are returned, and
+    `unread` counts the reflog files that were not read.
+    """
+    seen, unread, budget = {}, 0, MAX_REFLOG_BYTES
+    tops = [os.path.join(store, "logs")]
+    with contextlib.suppress(OSError):
+        tops += sorted(os.path.join(entry.path, "logs") for entry in os.scandir(os.path.join(store, "worktrees"))
+                       if entry.is_dir(follow_symlinks=False))
+    for top in tops:
+        for directory, _, files in os.walk(top):
+            for name in sorted(files):
+                path = os.path.join(directory, name)
+                try:
+                    size = os.path.getsize(path)
+                    if os.path.islink(path) or size > budget:
+                        unread += 1
+                        continue
+                    budget -= size
+                    lines = Path(path).read_text(encoding="utf-8", errors="replace").splitlines()
+                except OSError:
+                    unread += 1
+                    continue
+                for line in lines:
+                    # <id before> <id after> <name> <email> <seconds> <zone> TAB <what happened>
+                    fields = line.partition("\t")[0].split(" ")
+                    when = int(fields[-2]) if len(fields) >= 4 and fields[-2].isdigit() else 0
+                    for value in fields[:2]:
+                        if _OBJECT_ID.match(value) and value.strip("0"):
+                            seen[value] = max(when, seen.get(value, 0))
+    ids = sorted(seen, key=lambda value: (-seen[value], value))
+    return ids[:MAX_REFLOG_COMMITS], len(ids) > MAX_REFLOG_COMMITS, unread
+
+
+def _git_version(git, env, cwd):
+    """(major, minor) of the Git program at `git`, or None when it does not say."""
+    try:
+        said = subprocess.run([git, "--version"], capture_output=True, text=True, timeout=30, env=env, cwd=cwd,
+                              stdin=subprocess.DEVNULL, check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = re.search(r"\b(\d+)\.(\d+)", said)
+    return (int(found.group(1)), int(found.group(2))) if found else None
+
+
+def _serving(git):
+    """The command Git is to run on the side that hands the repository over.
+
+    That side runs inside the scanned repository and reads its settings. A
+    repository can claim to be a partial clone, and Git would then fetch what
+    is missing from wherever its settings say, with a program they name. Git
+    refuses to since its 2024 security releases; with no transport allowed at
+    all on that side, an older Git cannot do it either.
+    """
+    return f"GIT_ALLOW_PROTOCOL= {shlex.quote(git)} upload-pack"
+
+
+def _copy_reflog_commits(git, store, copy, ids, home, out, stop_reason):
+    """Fetch the commits `ids` from `store` into `copy`, each under a ref of its own.
+
+    Returns (missed, ended): how many could not be copied, and why the work
+    was cut short if it was. A reflog can name a commit that the repository no
+    longer has, and one such name fails a whole request, so a request that
+    fails is halved until the names at fault are found.
+    """
+    numbered = list(enumerate(ids, 1))
+    waiting = [numbered[start:start + REFLOG_BATCH] for start in range(0, len(numbered), REFLOG_BATCH)][::-1]
+    stdout, stderr, kept = out / "reflog-stdout.txt", out / "reflog-try.txt", out / "reflog-stderr.txt"
+    missed, requests, ended = 0, 0, None
+    while waiting and not ended:
+        group = waiting.pop()
+        if requests >= MAX_REFLOG_REQUESTS:
+            missed += len(group)
+            continue
+        requests += 1
+        code, ended, _ = _execute(
+            [git, "-C", str(copy), "-c", "uploadpack.allowAnySHA1InWant=true", "fetch", "--quiet", "--no-tags",
+             "--upload-pack", _serving(git), "--", store,
+             *(f"{value}:refs/asec/reflog/{number}" for number, value in group)],
+            _base_environment(home), str(out), stdout, stderr, stop_reason)
+        if ended or code == 0:
+            continue
+        if not kept.exists():
+            with contextlib.suppress(OSError):
+                os.replace(stderr, kept)
+        if len(group) == 1:
+            missed += 1
+        else:
+            waiting += [group[len(group) // 2:], group[:len(group) // 2]]
+    for log in (stdout, stderr):
+        with contextlib.suppress(OSError):
+            log.unlink()
+    return missed, ended
+
+
 def _clean_copy(top, home, out, stop_reason, warnings):
     """Copy the history of the repository at `top` into the run's throwaway directory.
 
@@ -390,31 +520,50 @@ def _clean_copy(top, home, out, stop_reason, warnings):
     directory that is not trusted: `git clone --no-local` copies commits and
     refs, and leaves settings and hooks behind.
 
-    Returns (copy, None, None), or (None, status, why) when there is no copy.
+    The commits that only a reflog remembers are fetched as well, each under a
+    ref of its own, so that a secret in a stash or in a commit that was amended
+    away is searched like any other.
+
+    Returns (copy, passes, None, None), or (None, None, status, why) when there
+    is no copy. `passes` are the sets of `git log` options that together list
+    every commit in the copy; the scanner is run once with each.
     """
     store, problem = _git_directory(top)
     if problem:
-        return None, FAILED, f"the history was not read: {problem}"
+        return None, None, FAILED, f"the history was not read: {problem}"
     if store is None:
-        return None, NOT_APPLICABLE, "the directory is not the top of a Git repository, so it has no history"
+        return None, None, NOT_APPLICABLE, "the directory is not the top of a Git repository, so it has no history"
     git = shutil.which("git", path=SAFE_PATH)
     if git is None:
-        return None, FAILED, "git was not found in the system's own program directories"
+        return None, None, FAILED, "git was not found in the system's own program directories"
     with contextlib.suppress(OSError):
         if Path(store, "shallow").read_text(encoding="utf-8", errors="replace").strip():
             warnings.append("the repository is a shallow clone: commits from before its cut-off are not in "
                             "it, so they were not searched")
     copy = home / "repository.git"
     stdout, stderr = out / "clone-stdout.txt", out / "clone-stderr.txt"
-    code, ended, _ = _execute([git, "clone", "--mirror", "--no-local", "--quiet", "--", store, str(copy)],
+    code, ended, _ = _execute([git, "clone", "--mirror", "--no-local", "--quiet", "--upload-pack", _serving(git),
+                               "--", store, str(copy)],
                               _base_environment(home), str(out), stdout, stderr, stop_reason)
     if ended == "stopped":
-        return None, STOPPED, "a STOP file appeared while the repository was being copied"
+        return None, None, STOPPED, "a STOP file appeared while the repository was being copied"
     if ended:
-        return None, INCOMPLETE, "the run ended while the repository was being copied; nothing was searched"
+        return None, None, INCOMPLETE, "the run ended while the repository was being copied; nothing was searched"
     if code != 0:
-        return None, FAILED, ("Git could not make a clean copy of the repository"
-                              + ("" if code is None else f" (exit code {code})") + "; see clone-stderr.txt")
+        said = ""
+        with contextlib.suppress(OSError):
+            said = stderr.read_text(encoding="utf-8", errors="replace")
+        if "dubious ownership" in said:
+            return None, None, FAILED, ("Git would not read the repository because another user owns it; run "
+                                        "asec as the user who owns the directory, or scan a copy that you own")
+        why = ""
+        with contextlib.suppress(OSError):
+            if Path(store, "info", "grafts").read_text(encoding="utf-8", errors="replace").strip():
+                why = (". It has a grafts file (info/grafts), which makes Git hand over only part of its "
+                       "history: scan a full clone instead")
+        return None, None, FAILED, ("Git could not make a clean copy of the repository"
+                                    + ("" if code is None else f" (exit code {code})")
+                                    + f"; see clone-stderr.txt{why}")
     for log in (stdout, stderr):
         with contextlib.suppress(OSError):
             if log.stat().st_size == 0:
@@ -422,14 +571,43 @@ def _clean_copy(top, home, out, stop_reason, warnings):
     # A repository's settings can keep refs from being copied (hideRefs), and a ref can be broken.
     if os.path.isdir(os.path.join(store, "reftable")):
         warnings.append("the repository keeps its refs in the reftable format, which asec does not read, so it "
-                        "could not confirm that every ref was copied")
+                        "could not confirm that every ref was copied, and commits that only the reflog "
+                        "remembers were not searched")
     else:
         left = sorted(_ref_names(store) - _ref_names(copy))
         if left:
             shown = ", ".join(left[:3]) + (f" and {len(left) - 3} more" if len(left) > 3 else "")
             warnings.append(f"not copied from the repository: {shown}. Commits that only "
                             f"{'this ref leads' if len(left) == 1 else 'these refs lead'} to were not searched")
-    return copy, None, None
+
+    ids, more, unread = _reflog_ids(store)
+    if ids:
+        missed, ended = _copy_reflog_commits(git, store, copy, ids, home, out, stop_reason)
+        if ended == "stopped":
+            return None, None, STOPPED, "a STOP file appeared while the repository was being copied"
+        if ended:
+            return None, None, INCOMPLETE, ("the run ended while the repository was being copied; nothing "
+                                            "was searched")
+        if missed:
+            warnings.append(f"{missed:,} of the {len(ids):,} commits that the repository's reflog names could "
+                            "not be copied, so they were not searched. The repository may no longer hold "
+                            "them; see reflog-stderr.txt")
+    if more:
+        warnings.append(f"the repository's reflog names more than {MAX_REFLOG_COMMITS:,} commits; only the "
+                        f"newest {MAX_REFLOG_COMMITS:,} were looked for, so an older commit that only the "
+                        "reflog remembers was not searched")
+    if unread:
+        warnings.append(f"{unread:,} of the repository's reflog files could not be read, or together they are "
+                        "larger than asec reads, so a commit that only they remember was not searched")
+
+    version = _git_version(git, _base_environment(home), str(out))
+    if version is not None and version >= REMERGE_GIT:
+        return copy, [HISTORY_OPTIONS + extra for extra in HISTORY_PASSES], None, None
+    have = "an unknown version" if version is None else f"version {version[0]}.{version[1]}"
+    warnings.append(f"this machine's Git is {have}. Before {REMERGE_GIT[0]}.{REMERGE_GIT[1]}, Git cannot show "
+                    "what a merge commit itself changed, so those changes were not searched. They include "
+                    "the changes a stash holds that were not yet staged")
+    return copy, [HISTORY_OPTIONS], None, None
 
 
 def _check_options(profile, options):
@@ -477,10 +655,10 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
                             "The tool may apply them, so this result can leave out whatever they tell it "
                             "to ignore")
 
-    repository = None
+    copied, passes = None, [None]
     if _uses(profile, "repository"):
-        repository, status, why = _clean_copy(target.path, home, out, stop_reason, warnings)
-        if repository is None:
+        copied, passes, status, why = _clean_copy(target.path, home, out, stop_reason, warnings)
+        if copied is None:
             return status, why, invocations, warnings
 
     port = target.port if target.port is not None else profile.default_port
@@ -494,8 +672,8 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
         "exclude_file": str(exclude_file), "targets_file": str(targets_file),
         "resolvers_file": str(resolvers_file),
     }
-    if repository is not None:
-        base["repository"] = str(repository)
+    if copied is not None:
+        base["repository"] = str(copied)
     named = host if host and ":" not in host else f"[{host}]"
     if port is not None:
         base.update(port=port, hostport=f"{named}:{port}")
@@ -522,16 +700,18 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
             if lab is not None:
                 lab["stub"] = stub
 
-        rounds = usable if profile.per_address else [None]
-        for number, address in enumerate(rounds, 1):
+        # One round for each address, or for each pass over a repository's history; otherwise one.
+        rounds = [(address, None) for address in usable] if profile.per_address else \
+            [(None, listing) for listing in passes]
+        for number, (address, listing) in enumerate(rounds, 1):
             reason = stop_reason()
             if reason:
                 invocations.append({"n": number, "address": None if address is None else str(address),
                                     "port": port, "argv": [], "exit_code": None, "ended": reason,
                                     "seconds": 0.0, "status": STOPPED if reason == "stopped" else INCOMPLETE})
                 continue
-            values = _Values({**base, "n": number, "address": "" if address is None else str(address)},
-                             tools, prefix)
+            values = _Values({**base, "n": number, "address": "" if address is None else str(address),
+                              "history_options": listing or ""}, tools, prefix)
             try:
                 argv = _build(profile, values, target, warnings)
                 env = _environment(profile, values, home)

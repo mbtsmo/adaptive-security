@@ -266,6 +266,12 @@ def _profile_problems(profile, tools):
         problems.append(f"{where}: Gitleaks reads history by running Git in the directory it is given, and Git "
                         "obeys that repository's own settings, which can run programs; give it {repository}, "
                         "the clean copy, and never {path}")
+    if tool["id"] == "gitleaks":
+        chosen = "--log-opts={history_options}"
+        if ("git" in argv[1:2]) != (chosen in argv) or any(
+                argument.startswith("--log-opts") and argument != chosen for argument in argv):
+            problems.append(f"{where}: which commits a history scan reads is for the runner to say, so that "
+                            f"none is left out; a history profile passes {chosen} and no other --log-opts")
     if tool["id"] == "osv-scanner" and "api.osv.dev" not in profile.get("external_services", []):
         problems.append(f"{where}: OSV-Scanner sends package names to api.osv.dev; declare it")
     if tool["id"] == "zizmor" and "--offline" not in argv and not profile.get("external_services"):

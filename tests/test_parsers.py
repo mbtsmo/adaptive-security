@@ -225,6 +225,67 @@ class Gitleaks(Reports):
         self.write("gitleaks.json", [{"RuleID": "github-pat", "File": "a.py", "StartLine": 1, "Commit": "ab" * 20}])
         self.assertEqual(len(parsers.parse("gitleaks", context)[0]), 1)
 
+    def passes(self, *logs, **more):
+        """A history scan made in passes, each with a log and a report named after --report-path."""
+        return self.context(path=self.code, invocations=[
+            {**self.invocation(number=number, stderr=log, argv=[
+                "/opt/tools/bin/gitleaks", "git", "--report-path", f"{self.out}/gitleaks-{number}.json"]),
+             **more.get(f"pass{number}", {})}
+            for number, log in enumerate(logs, 1)])
+
+    def test_the_passes_of_a_history_scan_are_read_together(self):
+        context = self.passes("4:28AM INF 7 commits scanned.\n", "4:28AM INF 0 commits scanned.\n")
+        self.write("gitleaks-1.json", [{"RuleID": "github-pat", "File": "a.py", "StartLine": 1, "Commit": "ab" * 20}])
+        self.write("gitleaks-2.json", [{"RuleID": "github-pat", "File": "b.py", "StartLine": 2, "Commit": "cd" * 20}])
+        findings, warnings = parsers.parse("gitleaks", context)
+        self.assertEqual([item["location"] for item in findings],
+                         ["a.py:1 (commit abababababab)", "b.py:2 (commit cdcdcdcdcdcd)"])
+        self.assertEqual(warnings, [])
+        # Clean reports count once any pass shows that commits were read, and not otherwise.
+        self.write("gitleaks-1.json", [])
+        self.write("gitleaks-2.json", [])
+        self.assertEqual(parsers.parse("gitleaks", context), ([], []))
+        nothing = self.passes("4:28AM INF 0 commits scanned.\n", "4:28AM INF 0 commits scanned.\n")
+        with self.assertRaises(NothingToCheck):
+            parsers.parse("gitleaks", nothing)
+
+    def test_a_pass_that_did_not_finish_does_not_lose_what_another_found(self):
+        context = self.passes("4:28AM INF 7 commits scanned.\n", "", pass2={"status": "incomplete"})
+        self.write("gitleaks-1.json", [{"RuleID": "github-pat", "File": "a.py", "StartLine": 1, "Commit": "ab" * 20}])
+        self.assertEqual(len(parsers.parse("gitleaks", context)[0]), 1)
+        self.write("gitleaks-2.json", "[{\"RuleID\": \"cut of")
+        self.assertEqual(len(parsers.parse("gitleaks", context)[0]), 1)
+
+    def test_a_finished_pass_must_have_written_its_report(self):
+        context = self.passes("4:28AM INF 7 commits scanned.\n", "4:28AM INF 0 commits scanned.\n")
+        self.write("gitleaks-1.json", [])
+        with self.assertRaisesRegex(ParseError, "gitleaks-2.json was not written"):
+            parsers.parse("gitleaks", context)
+
+    def test_a_report_is_only_ever_read_from_the_evidence_directory(self):
+        elsewhere = Path(self._temporary.name) / "elsewhere.json"
+        elsewhere.write_text(json.dumps([{"RuleID": "planted", "File": "x", "StartLine": 1}]), encoding="utf-8")
+        context = self.context(path=self.code, invocations=[self.invocation(
+            stderr="4:15AM INF scanned ~15 bytes (15 bytes) in 2.3ms\n",
+            argv=["/opt/tools/bin/gitleaks", "dir", "--report-path", str(elsewhere)])])
+        with self.assertRaisesRegex(ParseError, "elsewhere.json was not written"):
+            parsers.parse("gitleaks", context)
+
+    def test_a_change_made_while_settling_a_conflict_explains_its_odd_file_name(self):
+        # Git's listing of such a change has a line Gitleaks does not know, and b/ stays on the name.
+        context = self.passes("4:28AM INF 7 commits scanned.\n")
+        self.write("gitleaks-1.json", [
+            {"RuleID": "github-pat", "File": "b/conf.py", "StartLine": 1, "Commit": "ab" * 20},
+            {"RuleID": "github-pat", "File": "lib/conf.py", "StartLine": 1, "Commit": "ab" * 20}])
+        settled, ordinary = parsers.parse("gitleaks", context)[0]
+        self.assertIn("read the name without its leading b/", settled["description"])
+        self.assertNotIn("leading b/", ordinary["description"])
+        # In a scan of files, b/ is simply a directory.
+        self.write("gitleaks.json", [{"RuleID": "github-pat", "File": f"{self.code}/b/conf.py", "StartLine": 1}])
+        files = self.context(path=self.code, invocations=[self.invocation(
+            stderr="4:15AM INF scanned ~15 bytes (15 bytes) in 2.3ms\n", argv=["/opt/tools/bin/gitleaks", "dir"])])
+        self.assertNotIn("leading b/", parsers.parse("gitleaks", files)[0][0]["description"])
+
 
 class OsvScanner(Reports):
     def report(self):

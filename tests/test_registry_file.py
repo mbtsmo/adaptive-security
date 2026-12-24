@@ -224,11 +224,38 @@ class Gate(unittest.TestCase):
         def direct(raw):
             argv = profile_of(raw, "secrets-history")["argv"]
             argv[argv.index("{repository}")] = "{path}"
+            argv.remove("--log-opts={history_options}")
         self.assertRefused(direct, "the clean copy, and never {path}")
         self.assertRefused(lambda raw: profile_of(raw, "secrets-history")["argv"].append("{path}"),
                            "the clean copy, and never {path}")
         self.assertEqual(profile_of(RAW, "secrets")["argv"][1], "dir")          # files are read without Git
         self.assertIn({"command": "git", "package": "git"}, tool_of(RAW, "gitleaks")["system"])
+
+    def test_which_commits_a_history_scan_reads_is_not_for_the_profile_to_say(self):
+        # The runner lists every commit, and what merges changed; a profile could ask for less.
+        chosen = "--log-opts={history_options}"
+        refused = "a history profile passes --log-opts={history_options} and no other --log-opts"
+        self.assertIn(chosen, profile_of(RAW, "secrets-history")["argv"])
+        self.assertRefused(lambda raw: profile_of(raw, "secrets-history")["argv"].remove(chosen), refused)
+
+        def narrowed(raw):
+            argv = profile_of(raw, "secrets-history")["argv"]
+            argv[argv.index(chosen)] = "--log-opts=-1"
+        self.assertRefused(narrowed, refused)
+
+        def twice(raw):
+            argv = profile_of(raw, "secrets-history")["argv"]
+            argv[argv.index(chosen):argv.index(chosen)] = ["--log-opts", "--since=yesterday"]
+        self.assertRefused(twice, refused)
+        self.assertRefused(lambda raw: profile_of(raw, "secrets")["argv"].insert(2, "--log-opts=-1"), refused)
+
+    def test_each_pass_over_a_history_writes_a_report_of_its_own(self):
+        def one_name(raw):
+            argv = profile_of(raw, "secrets-history")["argv"]
+            argv[argv.index("{out}/gitleaks-{n}.json")] = "{out}/gitleaks.json"
+        self.assertRefused(one_name, "a file it writes under {out} needs {n} in its name")
+        self.assertRefused(lambda raw: profile_of(raw, "secrets")["argv"].append("--log-opts={history_options}"),
+                           "{history_options} describes the clean copy, so it needs {repository} as well")
 
     def test_the_workflow_audit_may_not_be_handed_a_directory(self):
         self.assertRefused(lambda raw: profile_of(raw, "workflows-audit")["argv"].append("{path}"),

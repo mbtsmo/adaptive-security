@@ -25,7 +25,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import dns, install as installer, lab as lab_module
+from . import dns, install as installer, lab as lab_module, runner
 from .errors import AsecError
 from .lab import HttpFixture, Lab, SshFixture, TcpFixture, TlsFixture
 
@@ -300,9 +300,10 @@ def check_gitleaks(record, kit):
     token = _fake_token()
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
-        leaky, tidy, history, empty, quiet, linked, large = (root / name for name in (
-            "leaky", "tidy", "history", "empty", "quiet", "linked", "large"))
-        for directory in (leaky, tidy, history, empty, quiet, linked, large):
+        leaky, tidy, history, empty, quiet, linked, large, corners, replaced, partial = (
+            root / name for name in ("leaky", "tidy", "history", "empty", "quiet", "linked", "large", "corners",
+                                     "replaced", "partial"))
+        for directory in (leaky, tidy, history, empty, quiet, linked, large, corners, replaced, partial):
             directory.mkdir()
         (leaky / "settings.py").write_text(f'TOKEN = "{token}"\n', encoding="utf-8")
         (tidy / "settings.py").write_text('TOKEN = os.environ["TOKEN"]\n', encoding="utf-8")
@@ -315,7 +316,8 @@ def check_gitleaks(record, kit):
             row = "INSERT INTO rows VALUES (1, 'a row of a database dump, repeated to fill it');\n"
             dump.write(row * (26 * 1024 * 1024 // len(row) + 1))
         (large / "readme.txt").write_text("nothing to see\n", encoding="utf-8")
-        with _kit(kit, paths=[leaky, tidy, history, empty, quiet, linked, large]) as lab:
+        with _kit(kit, paths=[leaky, tidy, history, empty, quiet, linked, large, corners, replaced,
+                              partial]) as lab:
             result = lab.run("secrets", str(leaky))
             if record.ran("secret scan completes on a file with a token", result):
                 record.add("Gitleaks reports the token", "secret:github-pat" in _rules(lab, result),
@@ -347,14 +349,23 @@ def check_gitleaks(record, kit):
             git = shutil.which("git")
             record.add("git is installed, which the history scan needs", bool(git), "git is not on the PATH")
             if git:
-                def run_git(directory, *arguments):
-                    subprocess.run([git, "-C", str(directory), "-c", "user.name=fixture",
-                                    "-c", "user.email=fixture@test", "-c", "commit.gpgsign=false", *arguments],
-                                   check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+                def run_git(directory, *arguments, check=True):
+                    return subprocess.run(
+                        [git, "-C", str(directory), "-c", "user.name=fixture", "-c", "user.email=fixture@test",
+                         "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", *arguments],
+                        check=check, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60).stdout
 
                 def commit(directory, message):
                     run_git(directory, "add", "-A")
                     run_git(directory, "commit", "-q", "-m", message)
+
+                def put(directory, name, text, message=None):
+                    (directory / name).write_text(text, encoding="utf-8")
+                    if message:
+                        commit(directory, message)
+
+                def files(result):
+                    return sorted({item["detail"]["file"] for item in lab.findings(result)})
 
                 run_git(history, "init", "-q")
                 (history / "settings.py").write_text(f'TOKEN = "{token}"\n', encoding="utf-8")
@@ -398,6 +409,105 @@ def check_gitleaks(record, kit):
                                not mark.exists(), "the program ran")
                     record.add("the repository's own Gitleaks settings do not hide the token from the history scan",
                                "secret:github-pat" in _rules(lab, result), str(_rules(lab, result)))
+
+                # What no ordinary listing of commits shows. Each file below holds a token of its own
+                # in one place only: a commit that was amended away, two stashes, and a merge commit.
+                run_git(corners, "init", "-q")
+                for name in ("amended.py", "stashed.py", "wide.py"):
+                    put(corners, name, "VALUE = 1\n")
+                commit(corners, "files")
+                put(corners, "amended.py", f'TOKEN = "{_fake_token()}"\n', "oops")
+                put(corners, "amended.py", "VALUE = 2\n")
+                run_git(corners, "add", "-A")
+                run_git(corners, "commit", "-q", "--amend", "-m", "better")
+                put(corners, "stashed.py", f'TOKEN = "{_fake_token()}"\n')
+                run_git(corners, "stash", "-q")
+                put(corners, "wide.py", f'TOKEN = "{_fake_token()}"\n')
+                put(corners, "untracked.py", f'TOKEN = "{_fake_token()}"\n')
+                run_git(corners, "stash", "-q", "-u")
+                run_git(corners, "checkout", "-q", "-b", "side")
+                put(corners, "side.py", "VALUE = 3\n", "side work")
+                run_git(corners, "checkout", "-q", "main")
+                put(corners, "main.py", "VALUE = 4\n", "main work")
+                run_git(corners, "merge", "-q", "--no-ff", "--no-commit", "side")
+                put(corners, "merged.py", f'TOKEN = "{_fake_token()}"\n', "merge side")
+                # The control: what Gitleaks is shown when it lists commits its own way.
+                plain, name = set(), ""
+                for line in run_git(corners, "log", "-p", "-U0", *runner.HISTORY_OPTIONS.split()).splitlines():
+                    if line.startswith("+++ b/"):
+                        name = line[6:]
+                    elif line.startswith("+") and "ghp_" in line:
+                        plain.add(name)
+                modern = (runner._git_version(git, dict(os.environ), str(root)) or (0, 0)) >= runner.REMERGE_GIT
+                result = lab.run("secrets-history", str(corners))
+                if record.ran("history scan completes on a repository with stashes and a rewritten commit", result):
+                    record.add("an ordinary listing of the fixture's commits shows none of the tokens looked "
+                               "for next", not plain & {"amended.py", "stashed.py", "wide.py", "merged.py"},
+                               f"it shows those in {sorted(plain)}, so the next checks prove nothing")
+                    found = files(result)
+                    record.add("Gitleaks finds a token in a commit that was amended away",
+                               "amended.py" in found, str(found))
+                    record.add("Gitleaks finds a token in a file that a stash made with -u took out of the directory",
+                               "untracked.py" in found, str(found))
+                    if modern:
+                        record.add("Gitleaks finds a token that only an older stash holds",
+                                   "stashed.py" in found, str(found))
+                        record.add("Gitleaks finds a token among the unstaged changes of a stash made with -u",
+                                   "wide.py" in found, str(found))
+                        record.add("Gitleaks finds a token that only a merge commit added",
+                                   "merged.py" in found, str(found))
+                        record.add("the history scan has nothing to warn about there", not result.warnings,
+                                   str(result.warnings))
+                    else:
+                        record.add("an older Git is named in a warning that says what was not searched",
+                                   any("cannot show what a merge commit itself changed" in warning
+                                       for warning in result.warnings), str(result.warnings))
+
+                # A replacement ref makes Git show another commit in place of the one that holds the token.
+                run_git(replaced, "init", "-q")
+                put(replaced, "settings.py", "VALUE = 1\n", "files")
+                put(replaced, "settings.py", f'TOKEN = "{_fake_token()}"\n', "with the token")
+                bad = run_git(replaced, "rev-parse", "HEAD").strip()
+                put(replaced, "settings.py", "VALUE = 2\n", "take it out")
+                run_git(replaced, "checkout", "-q", "--detach", f"{bad}~1")
+                put(replaced, "settings.py", "VALUE = 2\n", "without the token")
+                clean = run_git(replaced, "rev-parse", "HEAD").strip()
+                run_git(replaced, "checkout", "-q", "main")
+                run_git(replaced, "replace", bad, clean)
+                run_git(replaced, "reflog", "expire", "--expire=now", "--all")
+                shown = run_git(replaced, "log", "-p", "--all")
+                result = lab.run("secrets-history", str(replaced))
+                if record.ran("history scan completes on a repository with a replacement ref", result):
+                    record.add("the fixture's replacement ref does hide the token when Git reads it directly",
+                               "ghp_" not in shown, "the fixture no longer hides it, so the next check proves nothing")
+                    record.add("Gitleaks finds a token in a commit that a replacement ref hides",
+                               "secret:github-pat" in _rules(lab, result), str(_rules(lab, result)))
+
+                # A repository can claim to be a partial clone. Git then fetches what is missing from
+                # wherever its settings say, with a program they name.
+                run_git(partial, "init", "-q")
+                put(partial, "settings.py", "VALUE = 1\n", "files")
+                blob = run_git(partial, "rev-parse", "HEAD:settings.py").strip()
+                (partial / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+                (partial / ".git" / "more.cfg").write_text(
+                    f'[remote "origin"]\n\turl = {root / "elsewhere"}\n\tpromisor = true\n'
+                    f'\tuploadpack = touch {mark};\n', encoding="utf-8")
+                with open(partial / ".git" / "config", "a", encoding="utf-8") as settings:
+                    settings.write("[include]\n\tpath = more.cfg\n")
+                # GIT_NO_LAZY_FETCH=0 turns off the refusal Git has had since 2024, as on an older Git.
+                subprocess.run([git, "clone", "--mirror", "--no-local", "--quiet", "--",
+                                str(partial / ".git"), str(root / "plain-copy.git")],
+                               env={**os.environ, "GIT_NO_LAZY_FETCH": "0"}, check=False, capture_output=True,
+                               stdin=subprocess.DEVNULL, timeout=60)
+                dangerous = mark.exists()
+                mark.unlink(missing_ok=True)
+                result = lab.run("secrets-history", str(partial))
+                record.add("the fixture's settings do run a program when Git copies it without precautions",
+                           dangerous, "the fixture no longer shows the danger, so the next check proves nothing")
+                record.add("the history scan runs no program named by a repository that claims to be a partial "
+                           "clone", not mark.exists(), "the program ran")
+                record.add("a repository that Git cannot copy whole fails the history scan, and is not called "
+                           "clean", result.status == "failed", f"the run was {result.status}: {result.detail}")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

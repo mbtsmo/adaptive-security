@@ -43,10 +43,11 @@ _FILES_ANYWHERE = re.compile(r"^\{files:\*\*/[A-Za-z0-9_.-]+\}\Z")
 # What an argument template may contain. `bin:NAME` and `tool:NAME` point into
 # the tools prefix and `files:PATTERN` becomes the matching files under a code
 # target; the rest are filled in from the guard's decision. `repository` is a
-# clean copy of the target's Git repository that the runner makes for the run.
+# clean copy of the target's Git repository that the runner makes for the run,
+# and `history_options` the `git log` options that list every commit in it.
 PLACEHOLDERS = ("target", "base_url", "host", "port", "hostport", "address", "n", "path", "out", "home", "rate",
                 "rate_count", "rate_seconds", "concurrency", "exclude_file", "targets_file",
-                "resolvers_file", "seconds", "repository")
+                "resolvers_file", "seconds", "repository", "history_options")
 PREFIXED = ("bin", "tool", "files")
 # Variables a profile may not set: they would change what runs, or where it sends data.
 FORBIDDEN_ENV = ("PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "HTTP_PROXY",
@@ -417,6 +418,14 @@ def problems_in(raw):
                     if "{repository}" in argument and (layer != "code" or argument != "{repository}"):
                         problems.append(f"{where}.argv: {{repository}} must be a whole argument of a "
                                         "code profile")
+                    if "{history_options}" in argument and "{repository}" not in argv:
+                        problems.append(f"{where}.argv: {{history_options}} describes the clean copy, so it "
+                                        "needs {repository} as well")
+                if any("{history_options}" in argument for argument in argv) and any(
+                        "{out}" in argument and "{n}" not in argument for argument in argv):
+                    problems.append(f"{where}.argv: a profile that takes {{history_options}} is run once for "
+                                    "each pass over the history, so a file it writes under {out} needs {n} "
+                                    "in its name")
                 if not isinstance(argv[0], str) or not re.fullmatch(r"\{bin:[A-Za-z0-9._-]+\}", argv[0]):
                     problems.append(f"{where}.argv must start with a {{bin:NAME}} from the tools prefix")
         for key in ("env", "copy"):

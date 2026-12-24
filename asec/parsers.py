@@ -262,9 +262,21 @@ _GITLEAKS_ROUTINE = ("skipping file: too large", "leaks found:")
 
 
 def gitleaks(context):
-    data = _json(context.out / "gitleaks.json")
-    if not isinstance(data, list):
-        raise ParseError("gitleaks.json is not a Gitleaks report")
+    # A scan of history is made in passes, each with a report of its own, named after --report-path.
+    data = []
+    for item in context.invocations or [{}]:
+        argv = item.get("argv") or []
+        named = argv[argv.index("--report-path") + 1] if "--report-path" in argv[:-1] else "gitleaks.json"
+        report = context.out / os.path.basename(named)
+        try:
+            part = _json(report)
+            if not isinstance(part, list):
+                raise ParseError(f"{report.name} is not a Gitleaks report")
+        except ParseError:
+            if item.get("status", "completed") == "completed":
+                raise
+            continue                                    # the run already says that this pass did not finish
+        data += part
     # An empty report does not say that anything was read. The proof is taken from the tool's log:
     # commits for a history scan, bytes for a scan of files. If a later version words its log
     # differently, a clean scan comes out as "not applicable" rather than as a false all-clear,
@@ -298,13 +310,19 @@ def gitleaks(context):
         commit = _text(item.get("Commit"))
         line = item.get("StartLine")
         location = f"{file}:{line}" + (f" (commit {commit[:12]})" if commit else "")
+        # Git's listing of a change made while a merge conflict was settled has a line that Gitleaks
+        # does not know, and the file's name then comes out with the listing's b/ still on it.
+        settled = (" If the repository has no file of this name, read the name without its leading b/: "
+                   "that is how it comes out for a change made while a merge conflict was being settled."
+                   if history and file.startswith("b/") else "")
         findings.append({
             "rule": f"secret:{_text(item.get('RuleID'))}",
             "title": f"Secret in {file}: {_text(item.get('Description')) or _text(item.get('RuleID'))}",
             "severity": "high",
             "location": location,
             "description": "Gitleaks matched a credential pattern here. Treat it as exposed: revoke and replace "
-                           "it, then remove it from the file" + (" and from history." if commit else "."),
+                           "it, then remove it from the file" + (" and from history." if commit else ".")
+                           + settled,
             "detail": {"rule": _text(item.get("RuleID")), "file": file, "line": line,
                        "commit": commit or None, "date": _text(item.get("Date")) or None,
                        "entropy": item.get("Entropy") if isinstance(item.get("Entropy"), (int, float)) else None},
