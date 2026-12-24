@@ -7,8 +7,8 @@ Order of events, none of which can be skipped:
  3. The scope guard decides, and its decision is written to the audit log.
  4. The command is built from the registry with the values the guard checked.
     It runs with no shell, no input, a scrubbed environment and its own
-    throwaway home directory, and is stopped at the time limit or when a STOP
-    file appears.
+    throwaway home directory, and is stopped at the time limit, when a STOP
+    file appears, and when asec itself is interrupted or ends.
  5. Everything the tool wrote is hashed and listed in the run record.
  6. Reports are parsed into findings.
 
@@ -25,6 +25,7 @@ import secrets
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,6 +43,7 @@ PROXY_VARIABLES = ("HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http
 MAX_OUTPUT_BYTES = 512 * 1024 * 1024
 MAX_FILES = 2000
 POLL_SECONDS = 0.25
+SUPERVISOR = Path(__file__).resolve().parent / "supervise.py"
 
 
 class RunError(AsecError):
@@ -244,30 +246,44 @@ def _terminate(process):
     send(getattr(signal, "SIGKILL", signal.SIGTERM))          # anything the tool left behind in its group
 
 
+def _command(argv, env):
+    """The command to start: on Linux, through the supervisor that ends the tool if asec is killed."""
+    if not sys.platform.startswith("linux"):
+        return argv
+    program = shutil.which(argv[0], path=env.get("PATH", SAFE_PATH))
+    if program is None:
+        raise FileNotFoundError(2, "No such file or directory, or it cannot be run")
+    return [sys.executable, "-I", str(SUPERVISOR), str(os.getpid()), program, *argv[1:]]
+
+
 def _execute(argv, env, cwd, stdout, stderr, stop_reason):
-    """Run one command. Returns (exit code or None, why it was ended or None, seconds)."""
+    """Run one command. Returns (exit code or None, why it was ended or None, seconds).
+
+    However this function is left, the tool and everything in its process group
+    has been stopped first. A tool is never left running with nobody watching it.
+    """
     started = time.monotonic()
     with open(stdout, "wb") as out, open(stderr, "wb") as err:
         try:
-            process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
-                                       cwd=cwd, start_new_session=hasattr(os, "setsid"))
+            process = subprocess.Popen(_command(argv, env), stdin=subprocess.DEVNULL, stdout=out, stderr=err,
+                                       env=env, cwd=cwd, start_new_session=hasattr(os, "setsid"))
         except OSError as error:
             return None, f"could not start {argv[0]}: {error.strerror or error}", 0.0
         ended = None
-        while True:
-            try:
-                process.wait(timeout=POLL_SECONDS)
-                break
-            except subprocess.TimeoutExpired:
-                pass
-            ended = stop_reason()
-            if not ended and os.path.getsize(stdout) + os.path.getsize(stderr) > MAX_OUTPUT_BYTES:
-                ended = "output"
-            if ended:
-                _terminate(process)
-                break
-        if ended is None:
-            _terminate(process)                               # children that outlived the tool
+        try:
+            while True:
+                try:
+                    process.wait(timeout=POLL_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    pass
+                ended = stop_reason()
+                if not ended and os.path.getsize(stdout) + os.path.getsize(stderr) > MAX_OUTPUT_BYTES:
+                    ended = "output"
+                if ended:
+                    break
+        finally:
+            _terminate(process)             # also on Ctrl-C, and for children that outlived the tool
     return process.returncode, ended, time.monotonic() - started
 
 
@@ -424,12 +440,16 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
     return status, detail, invocations, warnings
 
 
+INTERRUPTED = "interrupted by the person running asec; the tool was stopped and the result is partial"
+
+
 def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=None, tools=None,
-        prefix=None, resolver=None, now=None, lab=None):
+        prefix=None, resolver=None, now=None, lab=None, cancel=None):
     """Run `profile_id` against `requested` under the named engagement. Returns a RunResult.
 
-    `lab` is for the detector checks and the tests: a dict of settings for the
-    built-in checks (name servers, a test certificate authority).
+    `cancel` is a callable that returns true once the person asked for this run
+    to be stopped. `lab` is for the detector checks and the tests: a dict of
+    settings for the built-in checks (name servers, a test certificate authority).
     """
     tools = tools or registry_module.load()
     profile = tools.profile(profile_id)
@@ -459,8 +479,13 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
         target = parse_path(decision.target) if profile.layer == "code" else parse_target(decision.target)
         deadline = time.monotonic() + decision.time_limit
 
+        cancelled = []
+
         def stop_reason():
             if guard.stop_files(directory, workspace.root):
+                return "stopped"
+            if cancel is not None and cancel():
+                cancelled.append(True)
                 return "stopped"
             return "time" if time.monotonic() >= deadline else None
 
@@ -501,10 +526,14 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
                             warnings.append(f"the tool's report could not be read: {error}")
         except AsecError as error:
             status, detail = FAILED, str(error)
+        except KeyboardInterrupt:                             # Ctrl-C, or a signal the command line maps to it
+            status, detail = STOPPED, INTERRUPTED
         except Exception as error:                            # the run must still be closed and recorded
             status, detail = FAILED, f"{type(error).__name__}: {error}"
         finally:
             shutil.rmtree(home, ignore_errors=True)
+        if cancelled and status == STOPPED:
+            detail = INTERRUPTED
 
         finished = timeutil.now_utc()
         evidence = _evidence(out)

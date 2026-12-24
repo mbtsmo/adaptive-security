@@ -200,6 +200,10 @@ elif mode == "env":
     print("[]")
 elif mode == "sleep":
     time.sleep(60)
+elif mode == "pid":
+    with open(os.path.join(out, "tool.pid"), "w") as handle:
+        handle.write(str(os.getpid()))
+    time.sleep(60)
 elif mode == "child":
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     with open(os.path.join(out, "child.pid"), "w") as handle:

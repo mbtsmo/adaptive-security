@@ -3,12 +3,15 @@
 import contextlib
 import io
 import json
+import os
+import signal
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import install_fake, profile_raw, registry_raw
+from tests.helpers import ROOT, install_fake, profile_raw, registry_raw
 from tests.test_runner import fake_parser
 
 from asec import catalogue, cli, parsers, registry, watch
@@ -61,7 +64,7 @@ class CommandLine(unittest.TestCase):
         self.assertIn("new findings (1):", out)
         self.assertIn("evidence     ", out)
         code, out, _ = self.run_scan()
-        self.assertIn("seen again: 1 findings", out)
+        self.assertIn("seen again: 1 finding\n", out)
 
     def test_a_clean_run_says_what_clean_means(self):
         code, out, _ = self.run_scan("fake-quiet")
@@ -175,11 +178,38 @@ class CommandLine(unittest.TestCase):
         self.assertIn("| Fake scanner (`fake`) | `v1.2.3` | `v1.3.0` |", data["report"])
         self.assertEqual(json.dumps(registry.load().tools["fake"].install, sort_keys=True), before)
 
+    def test_the_report_is_printed_or_written(self):
+        self.run_scan()
+        code, out, _ = self.asec("report", "lab", "--stdout")
+        self.assertEqual(code, cli.OK)
+        self.assertTrue(out.startswith("# Security test report: Detector fixtures\n"))
+        code, out, _ = self.asec("report", "lab", "--format", "html")
+        self.assertEqual(code, cli.OK)
+        path = Path(out.splitlines()[0].removeprefix("Wrote "))
+        self.assertEqual((path.suffix, path.parent.parent.name), (".html", "reports"))
+        self.assertTrue(path.read_text(encoding="utf-8").startswith("<!DOCTYPE html>"))
+        self.assertIn("Keep it private.", out)
+        code, _, err = self.asec("report", "lab", "--output", str(ROOT / "leak.md"))
+        self.assertEqual(code, cli.ERROR)
+        self.assertIn("public", err)
+        self.assertFalse((ROOT / "leak.md").exists())
+
     def test_the_catalogue_is_printed_from_the_registry(self):
         code, out, _ = self.asec("tools", "doc")
         self.assertEqual(code, cli.OK)
         self.assertEqual(out, catalogue.markdown(self.tools))
         self.assertIn("| `fake-scan` | passive | Fake scanner | path |", out)
+
+
+class EndingSignals(unittest.TestCase):
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "needs POSIX signals")
+    def test_a_request_to_end_is_treated_like_an_interrupt_and_then_put_back(self):
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            before = signal.getsignal(number)
+            with self.assertRaises(KeyboardInterrupt), cli._ending_signals_interrupt():
+                os.kill(os.getpid(), number)
+                time.sleep(5)                                   # the handler runs here
+            self.assertEqual(signal.getsignal(number), before)
 
 
 if __name__ == "__main__":

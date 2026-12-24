@@ -5,12 +5,14 @@ Exit codes: 0 done, 1 error, 2 wrong usage, 3 refused by the scope guard,
 """
 
 import argparse
+import contextlib
 import json
+import signal
 import sys
 
 from . import (__version__, audit, catalogue, detectors, engagement as engagement_module,
                findings as findings_module,
-               guard, install as installer, lifecycle, registry, runner, watch, workspace)
+               guard, install as installer, lifecycle, registry, report, runner, watch, workspace)
 from .errors import AsecError, InvalidEngagement
 
 OK, ERROR, USAGE, REFUSED, BLOCKED = 0, 1, 2, 3, 4
@@ -268,7 +270,7 @@ def cmd_run(args):
         for item in sorted((stored[key] for key in result.new), key=findings_module.sort_key):
             _out("  " + _finding_line(item))
     if result.again:
-        _out(f"  seen again: {len(result.again)} findings")
+        _out(f"  seen again: {report.count(len(result.again), 'finding')}")
     if not result.new and not result.again:
         if result.status == runner.COMPLETED:
             _out("  no findings. This covers only what the profile checks; see: asec profiles show "
@@ -376,6 +378,20 @@ def cmd_findings_set(args):
 
 
 # -- audit -------------------------------------------------------------------
+
+def cmd_report(args):
+    space = _workspace(args)
+    data = report.collect(space, args.id)
+    text = report.render(data, args.format, include_closed=args.all)
+    if args.stdout:
+        sys.stdout.write(text)
+        return OK
+    path = report.write(space, args.output or report.default_path(space, args.id, data["generated"], args.format),
+                        text)
+    _out(f"Wrote {path}")
+    _out("It names systems and what was found on them. Keep it private.")
+    return OK
+
 
 def cmd_audit_verify(args):
     directory = _workspace(args).existing_engagement_dir(args.id)
@@ -646,6 +662,14 @@ def build_parser():
     sub.add_argument("--note", help="why; needed for false-positive and accepted")
     sub.set_defaults(run=cmd_findings_set)
 
+    sub = commands.add_parser("report", help="write what was tested, what was found and what was not tested")
+    sub.add_argument("id", help="engagement id")
+    sub.add_argument("--format", choices=report.FORMATS, default="md", help="md (default) or html")
+    sub.add_argument("--output", metavar="FILE", help="where to write it (default: reports/ in the workspace)")
+    sub.add_argument("--stdout", action="store_true", help="print it instead of writing a file")
+    sub.add_argument("--all", action="store_true", help="include verified, accepted and false-positive findings")
+    sub.set_defaults(run=cmd_report)
+
     group = commands.add_parser("tools", help="install and check the pinned tools")
     group.add_argument("--tools-dir", metavar="DIR",
                        help="where tools are installed (default: $ASEC_TOOLS, or "
@@ -693,12 +717,36 @@ def build_parser():
     return parser
 
 
+@contextlib.contextmanager
+def _ending_signals_interrupt():
+    """Treat a request to end (the terminal closing, `kill`) like Ctrl-C, so a running tool is stopped
+    and its run recorded instead of being left to carry on alone."""
+    previous = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is None:
+            continue
+        with contextlib.suppress(ValueError, OSError):        # not the main thread: leave things as they are
+            previous[number] = signal.signal(number, signal.default_int_handler)
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            with contextlib.suppress(ValueError, OSError, TypeError):
+                signal.signal(number, handler)
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     if not getattr(args, "run", None):
         parser.print_help()
         return USAGE
+    with _ending_signals_interrupt():
+        return _dispatch(args)
+
+
+def _dispatch(args):
     try:
         return args.run(args)
     except InvalidEngagement as error:

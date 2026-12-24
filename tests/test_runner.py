@@ -1,7 +1,12 @@
 """The runner, driven with a stand-in tool: what a run records, and every way it can end early."""
 
+import contextlib
+import io
 import json
 import os
+import signal
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -10,9 +15,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests.helpers import install_fake, profile_raw, registry_raw
+from tests.helpers import ROOT, install_fake, profile_raw, registry_raw
 
-from asec import audit, findings, guard, parsers, registry, runner
+from asec import audit, findings, guard, parsers, registry, runner, supervise
 from asec.lab import Lab
 
 NETWORK = profile_raw(
@@ -33,6 +38,7 @@ PROFILES = [
     profile_raw("fake-env", argv=["{bin:fake}", "env", "{out}", "{path}"], env={"FAKE_HOME": "{home}"}),
     profile_raw("fake-sleep", argv=["{bin:fake}", "sleep", "{out}", "{path}"], timeout_seconds=1),
     profile_raw("fake-wait", argv=["{bin:fake}", "sleep", "{out}", "{path}"]),
+    profile_raw("fake-pid", argv=["{bin:fake}", "pid", "{out}", "{path}"]),
     profile_raw("fake-child", argv=["{bin:fake}", "child", "{out}", "{path}"]),
     profile_raw("fake-spew", argv=["{bin:fake}", "spew", "{out}", "{path}"]),
     profile_raw("fake-fail", argv=["{bin:fake}", "fail", "{out}", "{path}"], parser="fake"),
@@ -257,6 +263,14 @@ class RunsThatEndEarly(RunnerCase):
         else:
             self.fail(f"the child process {child} is still running")
 
+    def test_a_tool_that_cannot_be_started_fails_the_run_with_the_reason(self):
+        directory = Path(self._temporary.name)
+        for missing in ("/nonexistent/asec-test-tool", str(self.code / "a.txt")):      # absent; not executable
+            code, ended, _ = runner._execute([missing], {"PATH": runner.SAFE_PATH}, str(directory),
+                                             directory / "out.txt", directory / "err.txt", lambda: None)
+            self.assertIsNone(code)
+            self.assertIn(f"could not start {missing}", ended)
+
     def test_no_matching_file_is_not_applicable_rather_than_clean(self):
         result = self.run_profile("fake-files")
         self.assertEqual(result.status, "not-applicable")
@@ -331,6 +345,131 @@ class Helpers(unittest.TestCase):
         self.assertEqual(runner._worst(["completed", "stopped", "failed"]), "stopped")
         self.assertEqual(runner._worst(["completed", "failed"]), "failed")
         self.assertEqual(runner._worst(["completed"]), "completed")
+
+
+
+def alive(pid):
+    """False once a process is gone, or has ended and only waits to be collected."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    try:
+        state = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return True
+    return state != "Z"
+
+
+def gone(pid, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not alive(pid):
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def wait_for_pid(path, seconds=20):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        with contextlib.suppress(OSError, ValueError):
+            return int(Path(path).read_text(encoding="utf-8"))
+        time.sleep(0.05)
+    raise AssertionError(f"{path} was never written")
+
+
+HELPER = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from asec import runner
+out = sys.argv[3]
+runner._execute([sys.argv[2], "pid", out], {"PATH": runner.SAFE_PATH}, out, out + "/o.txt", out + "/e.txt",
+                lambda: None)
+"""
+
+
+class NeverLeftRunning(RunnerCase):
+    """However a run ends, the tool it started has been stopped."""
+
+    def when_started(self, action):
+        """Call `action` once the stand-in tool is running. Returns a dict that gets its process id."""
+        seen = {}
+
+        def watch():
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                for path in self.lab.workspace.evidence.glob("lab/*/tool.pid"):
+                    with contextlib.suppress(OSError, ValueError):
+                        seen["pid"] = int(path.read_text(encoding="utf-8"))
+                        action()
+                        return
+                time.sleep(0.05)
+
+        threading.Thread(target=watch, daemon=True).start()
+        return seen
+
+    def test_an_interrupt_stops_the_tool_and_the_run_is_still_recorded(self):
+        seen = self.when_started(lambda: os.kill(os.getpid(), signal.SIGINT))
+        result = self.run_profile("fake-pid")
+        self.assertEqual((result.status, result.detail), ("stopped", runner.INTERRUPTED))
+        self.assertTrue(gone(seen["pid"]), "the tool outlived the interrupt")
+        self.assertEqual(self.events()[-2:], ["run.started", "run.finished"])
+        self.assertEqual(self.run_records()[0]["status"], "stopped")
+        self.assertEqual(self.run_profile().status, "completed")          # and the engagement is not left locked
+
+    def test_whoever_started_a_run_can_cancel_it(self):
+        asked = threading.Event()
+        seen = self.when_started(asked.set)
+        result = self.run_profile("fake-pid", cancel=asked.is_set)
+        self.assertEqual((result.status, result.detail), ("stopped", runner.INTERRUPTED))
+        self.assertEqual(result.record["invocations"][0]["ended"], "stopped")
+        self.assertTrue(gone(seen["pid"]), "the tool outlived the cancellation")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "relies on a Linux kernel feature")
+    def test_the_tool_is_ended_when_asec_itself_is_killed(self):
+        out = Path(self._temporary.name) / "killed"
+        out.mkdir()
+        helper = subprocess.Popen([sys.executable, "-c", HELPER, str(ROOT), str(self.binary), str(out)],
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(helper.wait)
+        self.addCleanup(helper.kill)
+        pid = wait_for_pid(out / "tool.pid")
+
+        def end():
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)
+
+        self.addCleanup(end)
+        self.assertTrue(alive(pid))
+        helper.kill()                                   # SIGKILL: asec gets no chance to tidy up
+        helper.wait()
+        self.assertTrue(gone(pid), "the tool was left running after asec was killed")
+
+
+class Supervisor(unittest.TestCase):
+    def call(self, *arguments):
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            return supervise.main(["supervise.py", *arguments]), errors.getvalue()
+
+    def test_it_explains_itself_when_called_wrongly(self):
+        for arguments in ((), ("123",), ("not-a-number", "/bin/true")):
+            code, errors = self.call(*arguments)
+            self.assertEqual(code, 2)
+            self.assertIn("usage:", errors)
+
+    def test_it_starts_nothing_once_asec_is_gone(self):
+        code, errors = self.call(str(os.getpid()), "/bin/true")       # this process is not its own parent
+        self.assertEqual(code, supervise.CANNOT_START)
+        self.assertIn("was not started", errors)
+
+    def test_a_command_that_cannot_run_is_reported(self):
+        code, errors = self.call(str(os.getppid()), "/nonexistent/asec-test-tool")
+        self.assertEqual(code, supervise.CANNOT_START)
+        self.assertIn("could not start /nonexistent/asec-test-tool", errors)
 
 
 if __name__ == "__main__":

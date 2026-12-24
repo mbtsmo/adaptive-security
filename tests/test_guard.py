@@ -344,6 +344,32 @@ class TimeAndState(GuardCase):
         once = profile("tls-once", requests={"mode": "estimate", "estimate": 900, "peak_rate": 2})
         self.allowed(once, "www.example.com")
 
+    def test_a_scanner_with_a_known_cost_for_each_address_is_checked_before_it_starts(self):
+        # Nothing is cut short by time: either the whole range fits the budget, or the scan is refused.
+        sweep = profile("sweep", **PORT_SCAN, timeout_seconds=7200,
+                        requests={"mode": "rate", "default_rate": 10, "per_host": 200})
+        whole = self.allowed(sweep, "198.51.100.0/24")              # 256 x 200 = 51,200 of 100,000
+        self.assertEqual((whole.rate, whole.max_requests, whole.time_limit), (10.0, 100000, 7200))
+        self.assertEqual(self.allowed(sweep, "198.51.100.7").time_limit, 7200)
+        heavy = profile("heavy-sweep", **PORT_SCAN, timeout_seconds=7200,
+                        requests={"mode": "rate", "default_rate": 10, "per_host": 500})
+        self.refused(heavy, "198.51.100.0/24", "about 500 probes to each of 256 addresses", "128,000 in all",
+                     "budget is 100,000 a run")
+        self.allowed(heavy, "198.51.100.0/25")                      # 128 x 500 = 64,000
+        production = self.allowed(sweep, "203.0.113.8/29")          # 8 x 200 = 1,600 of 2,000
+        self.assertEqual(production.rate, 2.0)
+
+    def test_a_check_that_counts_its_own_requests_gets_the_budget_and_its_full_time(self):
+        counting = profile("ports", **PORT_SCAN, timeout_seconds=7200,
+                           requests={"mode": "rate", "default_rate": 10, "counts": True})
+        decision = self.allowed(counting, "198.51.100.0/24", rate=50)
+        self.assertEqual((decision.rate, decision.max_requests, decision.time_limit), (50.0, 100000, 7200))
+        # Without its own count, the same profile is held to the time the budget lasts at that rate.
+        timed = profile("timed", **PORT_SCAN, timeout_seconds=7200, requests={"mode": "rate", "default_rate": 10})
+        self.assertEqual(self.allowed(timed, "198.51.100.0/24", rate=50).time_limit, 2000)
+        self.assertEqual(self.allowed(profile("quiet", layer="dns", target_kinds=("host",), risk="passive",
+                                              requests={"mode": "none"}), "www.example.com").max_requests, None)
+
     def test_a_tool_that_cannot_be_slowed_is_refused_where_it_would_be_too_fast(self):
         fast = profile("handshakes", requests={"mode": "estimate", "estimate": 60, "peak_rate": 5})
         self.refused(fast, "https://www.example.com/", "up to about 5 requests a second",
