@@ -304,19 +304,21 @@ class Lab:
     """A throwaway workspace holding one active engagement that covers loopback only.
 
     `hosts` are .test names to put in scope, `paths` directories for the code
-    profiles, `services` the outside services the engagement approves.
+    profiles, `services` the outside services the engagement approves. `scope`
+    and `exclusions` add entries as they would be written in an engagement file.
     """
 
     ENGAGEMENT = "lab"
 
     def __init__(self, *, hosts=(), paths=(), services=(), rate=300, budget=100_000, concurrency=10,
-                 prefix=None, tools=None):
+                 prefix=None, tools=None, scope=(), exclusions=()):
         for host in hosts:
             if not host.endswith(".test"):
                 raise LabError(f"lab hosts must end in .test, not {host!r}")
         self.hosts, self.paths, self.services = list(hosts), [str(path) for path in paths], list(services)
         self.limits = {"requests_per_second": rate, "max_requests_per_run": budget, "concurrency": concurrency}
         self.prefix, self.tools = prefix, tools
+        self.extra_scope, self.exclusions = list(scope), list(exclusions)
         self.resolver = Resolver(self.hosts)
 
     def __enter__(self):
@@ -333,13 +335,15 @@ class Lab:
                    "max_risk": "active", "addresses": [LOOPBACK]} for number, host in enumerate(self.hosts, 1)]
         scope += [{"id": f"path-{number}", "type": "path", "value": path}
                   for number, path in enumerate(self.paths, 1)]
+        scope += self.extra_scope
         raw.update({
             "timezone": "UTC",
             "authorization": {"reference": "fixtures on this machine", "authorized_by": "the person running asec",
                               "signed_on": str(today), "valid_from": str(today - dt.timedelta(days=1)),
                               "valid_until": str(today + dt.timedelta(days=1))},
             "contacts": [{"role": "owner", "name": "the person running asec", "phone": "+1 555 0100"}],
-            "scope": scope, "limits": self.limits, "external_services": self.services,
+            "scope": scope, "exclusions": self.exclusions, "limits": self.limits,
+            "external_services": self.services,
         })
         jsonio.write_json(self.directory / "engagement.json", raw)
         lifecycle.activate(self.directory, confirm=self.ENGAGEMENT, attested_by="asec detector check")

@@ -148,3 +148,82 @@ class Workspace:
 
     def __exit__(self, *_):
         self._temporary.cleanup()
+
+
+# -- a registry and a tool that exist only in the tests ------------------------------------------
+
+def tool_raw(tool_id="fake", **changes):
+    """An adopted tool that meets the intake rules. Its "binary" is a script the tests write."""
+    raw = {
+        "id": tool_id, "name": "Fake scanner", "purpose": "Stands in for a real tool in the tests.",
+        "homepage": "https://example.com/fake",
+        "licence": {"spdx": "MIT", "evidence": "LICENSE file in the example repository",
+                    "checked": "2026-12-01"},
+        "status": "adopted", "runs_in": "session",
+        "install": {"method": "go-install", "module": "example.com/fake", "package": "example.com/fake/cmd/fake",
+                    "version": "v1.2.3", "h1": "h1:" + "A" * 43 + "=", "binary": tool_id},
+        "network": "Connects only to the target it is given.",
+        "detector": "fake", "added": "2026-12-01", "reviewed": "2026-12-01",
+    }
+    raw.update(changes)
+    return raw
+
+
+def profile_raw(profile_id="fake-scan", **changes):
+    raw = {
+        "id": profile_id, "tool": "fake", "title": "Fake scan", "description": "Runs the fake scanner.",
+        "risk": "passive", "layer": "code", "target_kinds": ["path"], "requests": {"mode": "none"},
+        "timeout_seconds": 60, "argv": ["{bin:fake}", "report", "{out}", "{path}"],
+        "coverage_domains": ["Dependencies and registries"],
+    }
+    raw.update(changes)
+    return raw
+
+
+def registry_raw(tools=None, profiles=None):
+    return {"schema": 1, "tools": tools if tools is not None else [tool_raw()],
+            "profiles": profiles if profiles is not None else [profile_raw()]}
+
+
+FAKE_TOOL = '''#!{python}
+import json, os, subprocess, sys, time
+mode, out = sys.argv[1], sys.argv[2]
+if mode == "report":
+    print(json.dumps([{{"rule": "demo", "where": "a.txt:1"}}]))
+elif mode == "quiet":
+    print("[]")
+elif mode == "garbage":
+    print("this is not a report")
+elif mode == "env":
+    with open(os.path.join(out, "env.json"), "w") as handle:
+        json.dump({{"env": dict(os.environ), "cwd": os.getcwd(), "stdin": sys.stdin.read()}}, handle)
+    print("[]")
+elif mode == "sleep":
+    time.sleep(60)
+elif mode == "child":
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    with open(os.path.join(out, "child.pid"), "w") as handle:
+        handle.write(str(child.pid))
+    print("[]")
+elif mode == "spew":
+    while True:
+        sys.stdout.write("x" * 65536)
+elif mode == "fail":
+    sys.exit(7)
+'''
+
+
+def install_fake(prefix, tools, tool_id="fake", script=None):
+    """Put the fake tool where the installer would, with the manifest entry that vouches for it."""
+    import os
+    prefix = Path(prefix)
+    (prefix / "bin").mkdir(parents=True, exist_ok=True)
+    binary = prefix / "bin" / tool_id
+    binary.write_text((script or FAKE_TOOL).format(python=sys.executable), encoding="utf-8")
+    os.chmod(binary, 0o755)
+    manifest_path = prefix / "manifest.json"
+    manifest = json.loads(manifest_path.read_text()) if manifest_path.exists() else {"schema": 1, "tools": {}}
+    manifest["tools"][tool_id] = {"pin": tools.tools[tool_id].pin, "method": "go-install",
+                                  "files": {f"bin/{tool_id}": jsonio.sha256_file(binary)}}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return binary

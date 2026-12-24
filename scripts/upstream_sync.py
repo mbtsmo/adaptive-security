@@ -71,7 +71,7 @@ def today():
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 def load_lock(path=None):
@@ -383,16 +383,16 @@ def check_builtin(src, public_content, notes, binary=None, show_diff=False):
 # The only lock fields a sync may change, with the shape each must have.
 SYNC_FIELDS = {
     "public": {
-        "commit": re.compile(r"^[0-9a-f]{40}$"),
+        "commit": re.compile(r"^[0-9a-f]{40}\Z"),
         "sha256": _SHA256,
         "license_sha256": _SHA256,
-        "retrieved": re.compile(r"^\d{4}-\d{2}-\d{2}$"),
+        "retrieved": re.compile(r"^\d{4}-\d{2}-\d{2}\Z"),
     },
     "builtin": {
-        "version": re.compile(r"^[0-9][0-9A-Za-z.+-]{0,40}$"),
+        "version": re.compile(r"^[0-9][0-9A-Za-z.+-]{0,40}\Z"),
         "body_sha256": _SHA256,
         "matches_public": bool,
-        "retrieved": re.compile(r"^\d{4}-\d{2}-\d{2}$"),
+        "retrieved": re.compile(r"^\d{4}-\d{2}-\d{2}\Z"),
     },
 }
 

@@ -17,9 +17,9 @@ from .errors import InvalidTarget
 MAX_LENGTH = 2048
 DEFAULT_PORTS = {"http": 80, "https": 443}
 
-_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
-_PORT = re.compile(r"^[1-9][0-9]{0,4}$")
-_HEX_NUMBER = re.compile(r"^0x[0-9a-f]*$")
+_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+_PORT = re.compile(r"^[1-9][0-9]{0,4}\Z")
+_HEX_NUMBER = re.compile(r"^0x[0-9a-f]*\Z")
 _ENCODED_SEPARATOR = re.compile(r"%(?:2f|5c|00)", re.I)
 
 

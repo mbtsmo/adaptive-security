@@ -258,6 +258,8 @@ def cmd_run(args):
         _out(f"  {result.detail}")
     for warning in result.warnings:
         _out(f"  not checked: {warning}")
+    for note in result.notes:
+        _out(f"  note: {note}")
     _out(f"  evidence     {space.root / record['evidence_dir']} ({len(record['evidence'])} files)")
     stored = {item["id"]: item for item in findings_module.load(space.existing_engagement_dir(args.id))}
     if result.new:
@@ -305,6 +307,8 @@ def cmd_runs_show(args):
         _out(f"  detail    {record['detail']}")
     for warning in record["warnings"]:
         _out(f"  not checked: {warning}")
+    for note in record.get("notes", []):
+        _out(f"  note: {note}")
     for invocation in record["invocations"]:
         _out(f"  command {invocation['n']}: exit {invocation['exit_code']} after {invocation['seconds']} s"
              + (f", ended early ({invocation['ended']})" if invocation["ended"] else ""))

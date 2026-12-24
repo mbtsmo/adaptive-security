@@ -52,11 +52,11 @@ MAX_CONCURRENCY = 10
 MIN_PREFIX = {4: 8, 6: 32}
 LARGE_PUBLIC_PREFIX = {4: 22, 6: 48}
 
-_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
-_ENTRY_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_CLOCK = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}\Z")
+_ENTRY_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}\Z")
+_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+_CLOCK = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d\Z")
 
 # The parts of the file that say what is permitted. A change to any of them
 # after activation means the engagement must be reviewed and activated again.

@@ -29,7 +29,7 @@ STATUS_MEANING = {
 NEEDS_NOTE = ("false-positive", "accepted")
 _KEEP_RUNS = 20
 _LIMITS = {"title": 200, "description": 2000, "location": 300, "rule": 200}
-_ID = re.compile(r"^F-[0-9a-f]{12}$")
+_ID = re.compile(r"^F-[0-9a-f]{12}\Z")
 
 
 class FindingError(AsecError):
@@ -113,11 +113,14 @@ def _save(directory, findings):
 def record_run(directory, run, found, *, now=None):
     """Merge what a run reported into the store. Returns (new ids, ids seen again).
 
-    A finding of the same profile and target that a completed run no longer
-    reports is marked as absent since that run. Nothing is closed on its own.
+    A finding that a completed run of the same profile, target and options no
+    longer reports is marked as absent since that run. A run made with other
+    options proves nothing about it: it may simply not have looked there.
+    Nothing is closed on its own.
     """
     now = timeutil.iso(now or timeutil.now_utc())
     directory = Path(directory)
+    options = dict(run.get("options") or {})
     with audit.locked(directory / ".findings.lock"):
         findings = load(directory)
         by_id = {item["id"]: item for item in findings}
@@ -126,7 +129,7 @@ def record_run(directory, run, found, *, now=None):
             existing = by_id.get(item["id"])
             if existing is None:
                 record = dict(item, status="lead", first_seen=now, last_seen=now, first_run=run["id"],
-                              runs=[run["id"]], seen_count=1, absent_since=None, history=[])
+                              runs=[run["id"]], seen_count=1, absent_since=None, history=[], options=options)
                 findings.append(record)
                 by_id[record["id"]] = record
                 new.append(record["id"])
@@ -136,6 +139,7 @@ def record_run(directory, run, found, *, now=None):
             for key in ("title", "severity", "description", "detail", "references", "coverage_domains"):
                 existing[key] = item[key]
             existing["last_seen"] = now
+            existing["options"] = options
             existing["runs"] = (existing["runs"] + [run["id"]])[-_KEEP_RUNS:]
             existing["seen_count"] += 1
             existing["absent_since"] = None
@@ -148,8 +152,11 @@ def record_run(directory, run, found, *, now=None):
             seen = {item["id"] for item in found}
             for stored in findings:
                 if stored["profile"] == run["profile"] and stored["target"] == run["target"] \
+                        and stored.get("options", {}) == options \
                         and stored["id"] not in seen and stored["absent_since"] is None:
-                    stored["absent_since"] = {"run": run["id"], "at": now}
+                    # Warnings are kept: a run that could not check everything is weaker proof of a fix.
+                    stored["absent_since"] = {"run": run["id"], "at": now,
+                                              "warnings": list(run.get("warnings") or [])[:5]}
         _save(directory, findings)
     return new, again
 
@@ -186,6 +193,11 @@ def set_status(directory, finding, status, *, note="", actor=None, now=None):
                 f"{item['id']} was found by the latest run of {item['profile']} against {item['target']}. "
                 "Run that check again; it can be marked verified once a completed run no longer finds it. "
                 "Use 'fixed' for a fix that has not been tested again.")
+        doubts = (item["absent_since"] or {}).get("warnings") or []
+        if status == "verified" and doubts and len(note) < 10:
+            raise FindingError(
+                f"the run that no longer found {item['id']} had warnings ({doubts[0]}). Say in a note why "
+                "they do not explain its absence, or run the check again without them.")
         if status == item["status"]:
             raise FindingError(f"{item['id']} is already {status}")
         item["history"].append({"at": now, "by": actor, "from": item["status"], "to": status, "note": note})

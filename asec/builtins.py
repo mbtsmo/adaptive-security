@@ -12,6 +12,7 @@ import concurrent.futures
 import contextlib
 import http.client
 import ipaddress
+import itertools
 import json
 import socket
 import ssl
@@ -83,7 +84,8 @@ class Outcome:
     status: str = "completed"
     detail: str = ""
     findings: list = field(default_factory=list)
-    warnings: list = field(default_factory=list)
+    warnings: list = field(default_factory=list)      # something this run could not check
+    notes: list = field(default_factory=list)         # limits of the check itself, true of every run
 
 
 def _write(context, name, data):
@@ -182,9 +184,13 @@ def tcp_ports(context):
         ports = (context.target.port,)
     else:
         ports = PORTS
-    addresses = list(_addresses(decision))
-    pairs = [(address, port) for port in ports for address in addresses]       # the commonest ports first
     budget = decision.max_requests
+    # No more addresses are listed than the budget could ever reach: a /8 holds sixteen million.
+    addresses = list(itertools.islice(_addresses(decision), budget + 1))
+    more_addresses = len(addresses) > budget
+    addresses = addresses[:budget]
+    total = len(ports) * len(addresses)
+    pairs = ((address, port) for port in ports for address in addresses)       # the commonest ports first
     pace = _Pace(decision.rate)
     results, lock = {}, threading.Lock()
     counts = {"open": 0, "closed": 0, "no-answer": 0, "unreachable": 0}
@@ -213,22 +219,29 @@ def tcp_ports(context):
             pool.submit(work, address, port)
             tried += 1
 
+    if reason is None and more_addresses:
+        reason = "budget"                          # every listed address was tried, and there were more
     for found in results.values():
         found.sort(key=lambda item: item["port"])
-    not_tried = len(pairs) - tried
+    of_total = f"more than {total:,}" if more_addresses else f"{total:,}"
     _write(context, "ports.json", {
-        "addresses": len(addresses), "ports": list(ports), "connection_attempts": tried,
-        "attempts_not_made": not_tried, "states": counts, "open": dict(sorted(results.items())),
+        "addresses": len(addresses), "more_addresses_than_listed": more_addresses, "ports": list(ports),
+        "connection_attempts": tried, "attempts_not_made": total - tried, "states": counts,
+        "open": dict(sorted(results.items())),
     })
     outcome = Outcome()
+    # A host with one address is named by its name, so that the finding survives a change of address.
+    host = getattr(context.target, "host", None) if len(addresses) == 1 else None
     for address, found in sorted(results.items()):
         listed = ", ".join(str(item["port"]) for item in found)
+        where = host or address
         outcome.findings.append({
-            "rule": "open-ports", "severity": "info", "location": address,
-            "title": f"Open TCP ports on {address}: {listed}",
+            "rule": "open-ports", "severity": "info", "location": where,
+            "title": f"Open TCP ports on {where}: {listed}",
             "description": "These ports accepted a connection from where the scan ran. Check each one is meant "
                            "to be reachable from there.",
-            "detail": {"ports": [f"{item['port']}" + (f"  {item['banner']}" if item["banner"] else "")
+            "detail": {"addresses": [address],
+                       "ports": [f"{item['port']}" + (f"  {item['banner']}" if item["banner"] else "")
                                  for item in found]},
         })
         for item in found:
@@ -236,12 +249,13 @@ def tcp_ports(context):
                 severity, name, why = EXPOSED[item["port"]]
                 outcome.findings.append({
                     "rule": f"exposed-service:{item['port']}", "severity": severity,
-                    "location": f"{address}:{item['port']}",
-                    "title": f"{name} port reachable on {address}",
+                    "location": f"{where}:{item['port']}",
+                    "title": f"{name} port reachable on {where}",
                     "description": f"Port {item['port']} is open. {why} The port number suggests the service; "
                                    "confirm what is listening and whether it should be reachable from where "
                                    "the scan ran.",
-                    "detail": {"port": item["port"], "banner": item["banner"] or None},
+                    "detail": {"port": item["port"], "addresses": [address],
+                               "banner": item["banner"] or None},
                 })
     if counts["unreachable"]:
         outcome.warnings.append(f"{counts['unreachable']} connection attempts failed with a network error")
@@ -249,11 +263,11 @@ def tcp_ports(context):
         outcome.status, outcome.detail = "failed", "every address in the target is excluded"
     elif reason == "budget":
         outcome.status = "incomplete"
-        outcome.detail = (f"the request budget of {budget:,} ran out after {tried:,} of {len(pairs):,} "
+        outcome.detail = (f"the request budget of {budget:,} ran out after {tried:,} of {of_total} "
                           "connection attempts; raise the budget or scan a smaller range")
     elif reason:
         outcome.status = "stopped" if reason == "stopped" else "incomplete"
-        outcome.detail = f"{tried:,} of {len(pairs):,} connection attempts were made before the run ended"
+        outcome.detail = f"{tried:,} of {of_total} connection attempts were made before the run ended"
     else:
         outcome.detail = (f"{tried:,} connection attempts to {len(addresses):,} addresses; "
                           f"{counts['open']} ports open")
@@ -419,10 +433,10 @@ def dns_email(context):
                            "limits issuing to the authorities the owner uses.",
         })
     if not validated:
-        outcome.warnings.append("DNSSEC: this machine's resolver did not mark the answer as validated; the zone "
-                                "may be unsigned, or the resolver may not validate")
-    outcome.warnings.append("DKIM was not checked: its records can only be found with the selector names "
-                            "the domain uses")
+        outcome.notes.append("DNSSEC: this machine's resolver did not mark the answer as validated; the zone "
+                             "may be unsigned, or the resolver may not validate")
+    outcome.notes.append("DKIM was not checked: its records can only be found with the selector names "
+                         "the domain uses")
     outcome.detail = f"{data['queries']} DNS lookups through this machine's resolver"
     return outcome
 

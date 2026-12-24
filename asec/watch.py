@@ -19,8 +19,8 @@ import urllib.request
 from . import jsonio
 from .errors import AsecError
 
-_STABLE = re.compile(r"^v?(\d+(?:\.\d+){1,3})$")
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_STABLE = re.compile(r"^v?(\d+(?:\.\d+){1,3})\Z")
+_COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
 CURRENT, NEWER, UNKNOWN, NOT_WATCHED = "current", "newer", "unknown", "not-watched"
 
 
@@ -30,7 +30,7 @@ class WatchError(AsecError):
 
 def version_key(text):
     """`v3.11.1` as (3, 11, 1); None for anything that is not a plain release number."""
-    match = _STABLE.match(text or "")
+    match = _STABLE.match(text) if isinstance(text, str) else None
     return tuple(int(part) for part in match.group(1).split(".")) if match else None
 
 

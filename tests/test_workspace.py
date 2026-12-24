@@ -68,7 +68,7 @@ class WorkspaceRules(unittest.TestCase):
 
     def test_engagement_ids_cannot_climb_out_of_the_workspace(self):
         space, _ = workspace.init(self.base / "ws")
-        for bad in ("../other", "a/b", "..", "A", "", "x" * 80, None):
+        for bad in ("../other", "a/b", "..", "A", "", "x" * 80, None, "demo\n", "demo\x00", " demo"):
             with self.assertRaises(WorkspaceError):
                 space.engagement_dir(bad)
 

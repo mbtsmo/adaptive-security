@@ -1,0 +1,274 @@
+"""The shipped registry, and the intake gate that guards it."""
+
+import copy
+import re
+import unittest
+
+from tests.helpers import ROOT, profile_raw, registry_raw, tool_raw
+
+from asec import builtins, detectors, gate, jsonio, parsers, registry
+from asec.errors import RegistryError
+
+RAW = jsonio.read_json(ROOT / "tools" / "registry.json")
+
+
+def changed(mutate):
+    raw = copy.deepcopy(RAW)
+    mutate(raw)
+    return registry.problems_in(raw) or gate.problems(raw)
+
+
+def profile_of(raw, profile_id):
+    return next(item for item in raw["profiles"] if item["id"] == profile_id)
+
+
+def tool_of(raw, tool_id):
+    return next(item for item in raw["tools"] if item["id"] == tool_id)
+
+
+class ShippedRegistry(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tools = registry.load()
+
+    def test_it_loads_and_passes_the_gate(self):
+        self.assertGreaterEqual(len(self.tools.tools), 13)
+        self.assertGreaterEqual(len(self.tools.profiles), 15)
+
+    def test_every_parser_builtin_and_detector_exists(self):
+        for profile in self.tools.profiles.values():
+            if profile.parser:
+                self.assertIn(profile.parser, parsers.PARSERS, profile.id)
+            if profile.builtin:
+                self.assertIn(profile.builtin, builtins.BUILTINS, profile.id)
+        for tool in self.tools.tools.values():
+            if tool.detector:
+                self.assertIn(tool.detector, detectors.DETECTORS, tool.id)
+
+    def test_every_adopted_session_tool_has_a_profile_or_feeds_one(self):
+        used = {profile.tool for profile in self.tools.profiles.values()}
+        fed = {needed for tool in self.tools.tools.values() for needed in tool.requires}
+        for tool in self.tools.tools.values():
+            if tool.status == "adopted" and tool.runs_in == "session":
+                self.assertIn(tool.id, used | fed)
+
+    def test_coverage_domains_are_the_catalogue_names(self):
+        catalogue = (ROOT / "references" / "COVERAGE.md").read_text(encoding="utf-8")
+        section = catalogue.split("## Domain catalogue", 1)[1].split("\n## ", 1)[0]
+        names = set(re.findall(r"^\| ([A-Z][^|]+?) \|", section, re.MULTILINE)) - {"Domain"}
+        self.assertEqual(len(names), 29)
+        for profile in self.tools.profiles.values():
+            self.assertTrue(profile.coverage_domains, profile.id)
+            for domain in profile.coverage_domains:
+                self.assertIn(domain, names, profile.id)
+
+    def test_nothing_that_attacks_may_run_by_default(self):
+        for profile in self.tools.profiles.values():
+            self.assertIn(profile.risk, ("passive", "safe", "active"), profile.id)
+
+    def test_candidates_have_no_profiles_and_no_pin_claims(self):
+        for tool in self.tools.tools.values():
+            if tool.status == "candidate":
+                self.assertFalse([p for p in self.tools.profiles.values() if p.tool == tool.id])
+
+    def test_nmap_output_is_never_parsed(self):
+        for profile in self.tools.profiles.values():
+            if profile.tool == "nmap":
+                self.assertIsNone(profile.parser)
+        self.assertNotIn("nmap", parsers.PARSERS)
+
+    def test_profiles_that_send_data_elsewhere_say_so(self):
+        dependencies = self.tools.profile("dependencies")
+        self.assertEqual(dependencies.external_services, ("api.osv.dev",))
+        for profile in self.tools.profiles.values():
+            if profile.id != "dependencies":
+                self.assertEqual(profile.external_services, (), profile.id)
+
+
+class Gate(unittest.TestCase):
+    def assertRefused(self, mutate, expected):
+        problems = changed(mutate)
+        self.assertTrue(any(expected in problem for problem in problems), problems)
+
+    def test_the_unchanged_registry_has_no_problems(self):
+        self.assertEqual(changed(lambda raw: None), [])
+
+    def test_options_that_hide_or_forge_a_scan_are_refused(self):
+        for profile_id, argument in (
+                ("net-services", "-f"), ("net-services", "-D"), ("net-services", "-D10.0.0.1,ME"),
+                ("net-services", "--spoof-mac"), ("net-services", "--proxies"), ("net-services", "-sI"),
+                ("net-services", "--min-rate"), ("net-services", "-T5"), ("net-services", "--source-port"),
+                ("net-services", "--data-length"), ("net-services", "-S"), ("net-services", "-iR"),
+                ("net-services", "--script-args"), ("net-services", "-A"),
+                ("ssh-audit", "--dheat"), ("ssh-audit", "--dheat=10"), ("ssh-audit", "--conn-rate-test"),
+                ("ssh-audit", "--socks5"), ("ssh-audit", "-T"),
+                ("web-exposure", "-headless"), ("web-exposure", "-dast"), ("web-exposure", "-code"),
+                ("web-exposure", "-proxy"), ("web-exposure", "-iserver"), ("web-exposure", "-l"),
+                ("web-exposure", "-update-templates"), ("web-exposure", "-cloud-upload"),
+                ("tls-full", "--phone-out"), ("tls-full", "--proxy=198.51.100.1:8080"), ("tls-full", "--file"),
+                ("dependencies", "--call-analysis=go")):
+            with self.subTest(profile=profile_id, argument=argument):
+                self.assertRefused(lambda raw, p=profile_id, a=argument: profile_of(raw, p)["argv"].append(a),
+                                   "is not allowed")
+
+    def test_each_safety_option_is_required(self):
+        for profile_id, argument in (
+                ("net-services", "-n"), ("net-services", "--excludefile"), ("net-services", "--max-rate"),
+                ("net-services", "-iL"), ("ssh-audit", "--skip-rate-test"),
+                ("web-exposure", "-ni"), ("web-exposure", "-duc"), ("web-exposure", "-dut"),
+                ("web-exposure", "-fhr"), ("web-exposure", "-or"), ("web-exposure", "-rl"),
+                ("web-known-exploited", "-r"), ("tls-certificate", "--ip"), ("secrets", "--redact"),
+                ("secrets-history", "--redact"), ("dependencies", "--no-resolve"),
+                ("dependencies", "--no-call-analysis=all")):
+            with self.subTest(profile=profile_id, argument=argument):
+                def drop(raw, p=profile_id, a=argument):
+                    argv = profile_of(raw, p)["argv"]
+                    argv.remove(a)
+                self.assertRefused(drop, "is required")
+
+    def test_a_rate_that_is_not_the_approved_one_is_refused(self):
+        def fixed(raw):
+            argv = profile_of(raw, "net-services")["argv"]
+            argv[argv.index("{rate}")] = "5000"
+        self.assertRefused(fixed, "'--max-rate {rate}' is required")
+
+    def test_a_target_typed_into_the_profile_is_refused(self):
+        for profile_id, argument in (
+                ("tls-certificate", "example.com:443"), ("net-services", "198.51.100.7"),
+                ("net-services", "198.51.100.0/24"), ("net-services", "2001:db8::1"),
+                ("net-services", "[2001:db8::1]:443"), ("net-services", "198.51.100.7:22"),
+                ("web-exposure", "https://example.com/"), ("web-exposure", "--target=example.com"),
+                ("ssh-audit", "host.example.com"), ("dns-email", "example.com")):
+            with self.subTest(profile=profile_id, argument=argument):
+                def add(raw, p=profile_id, a=argument):
+                    profile = profile_of(raw, p)
+                    if "argv" in profile:
+                        profile["argv"].append(a)
+                    else:                                  # a built-in check has no command line to add to
+                        profile.pop("builtin")
+                        profile["argv"] = ["{bin:nuclei}", "{host}", a]
+                self.assertRefused(add, "names a target of its own")
+
+    def test_a_command_must_receive_the_guarded_target(self):
+        def fixed(raw):
+            profile = profile_of(raw, "ssh-audit")
+            profile["argv"] = [a for a in profile["argv"] if "{address}" not in a and "{port}" not in a
+                               and "{hostport}" not in a and "{target}" not in a]
+        self.assertRefused(fixed, "never receives the target")
+
+    def test_a_path_typed_into_a_code_profile_is_refused(self):
+        for argument in ("/etc", "~/.ssh", "../other", "--config=x", "sub/../../up"):
+            with self.subTest(argument=argument):
+                problems = changed(lambda raw, a=argument: profile_of(raw, "secrets")["argv"].append(a))
+                self.assertEqual(any("names a path of its own" in p for p in problems), argument != "--config=x")
+
+    def test_nuclei_must_exclude_the_dangerous_tags_and_stay_offline(self):
+        def tags(raw):
+            argv = profile_of(raw, "web-exposure")["argv"]
+            argv[argv.index("-etags") + 1] = "oast,headless"
+        self.assertRefused(tags, "-etags must leave out dos, fuzz, intrusive, bruteforce")
+        self.assertRefused(lambda raw: profile_of(raw, "web-exposure")["env"].pop(
+            "DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD"), "env must set")
+        self.assertRefused(lambda raw: profile_of(raw, "web-exposure").pop("any_path"), "any_path")
+
+    def test_nmap_scripts_are_limited_to_safe_ones(self):
+        def scripts(expression):
+            def mutate(raw):
+                argv = profile_of(raw, "net-services-scripts")["argv"]
+                argv[argv.index("--script") + 1] = expression
+            return mutate
+        for expression in ("vuln", "default", "default and safe", "safe and not external and brute",
+                           "default or exploit", "dos"):
+            with self.subTest(expression=expression):
+                self.assertRefused(scripts(expression), "script selection")
+
+    def test_nmap_may_not_be_given_a_parser(self):
+        self.assertRefused(lambda raw: profile_of(raw, "net-services").update(parser="nuclei"), "not parsed")
+
+    def test_an_adopted_tool_needs_licence_evidence_and_a_review_date(self):
+        self.assertRefused(lambda raw: tool_of(raw, "gitleaks")["licence"].update(spdx=None), "licence")
+        self.assertRefused(lambda raw: tool_of(raw, "gitleaks")["licence"].update(evidence=""), "licence")
+        self.assertRefused(lambda raw: tool_of(raw, "gitleaks")["licence"].pop("checked"), "licence.checked")
+        self.assertRefused(lambda raw: tool_of(raw, "gitleaks").pop("reviewed"), "reviewed")
+
+    def test_an_adopted_tool_needs_a_pin_that_cannot_move(self):
+        self.assertRefused(lambda raw: tool_of(raw, "nuclei")["install"].update(version="latest"), "version")
+        self.assertRefused(lambda raw: tool_of(raw, "nuclei")["install"].update(h1="none"), "h1")
+        self.assertRefused(lambda raw: tool_of(raw, "testssl")["install"].update(commit="main"), "commit")
+        self.assertRefused(lambda raw: tool_of(raw, "zap-baseline")["install"]["image"].update(digest="latest"),
+                           "digest")
+
+    def test_a_pin_with_anything_after_it_is_refused(self):
+        # "$" in a pattern also matches before a final line break; these must not.
+        commit = registry.load().tools["testssl"].install["commit"]
+        self.assertRefused(lambda raw: tool_of(raw, "testssl")["install"].update(commit=commit + "\n"), "commit")
+        version = registry.load().tools["nuclei"].install["version"]
+        self.assertRefused(lambda raw: tool_of(raw, "nuclei")["install"].update(version=version + "\n"), "version")
+
+    def test_a_session_tool_needs_a_detector_check(self):
+        self.assertRefused(lambda raw: tool_of(raw, "gitleaks").pop("detector"), "detector check")
+
+    def test_a_candidate_may_not_have_a_profile(self):
+        self.assertRefused(lambda raw: tool_of(raw, "gitleaks").update(status="candidate"),
+                           "only an adopted tool may have profiles")
+
+    def test_a_tool_that_reports_elsewhere_must_declare_it(self):
+        self.assertRefused(lambda raw: profile_of(raw, "dependencies").pop("external_services"), "api.osv.dev")
+        self.assertRefused(lambda raw: profile_of(raw, "workflows-audit")["argv"].remove("--offline"), "--offline")
+
+    def test_a_profile_that_connects_cannot_be_called_passive(self):
+        self.assertRefused(lambda raw: profile_of(raw, "tls-certificate").update(risk="passive"),
+                           "cannot be passive")
+
+    def test_environment_may_not_redirect_the_tool(self):
+        for name in ("LD_PRELOAD", "PATH", "HTTPS_PROXY", "PYTHONPATH"):
+            with self.subTest(name=name):
+                self.assertRefused(lambda raw, n=name: profile_of(raw, "web-exposure")["env"].update({n: "x"}),
+                                   "env may not set")
+
+
+class Requirements(unittest.TestCase):
+    def test_unpinned_or_unhashed_requirements_are_refused(self):
+        tool = tool_of(RAW, "ssh-audit")
+        path = ROOT / tool["install"]["requirements"]
+        original = path.read_text(encoding="utf-8")
+        self.assertIn("--hash=sha256:", original)
+        self.assertEqual(gate._requirements_problems("tool ssh-audit", tool["install"]), [])
+        other = dict(tool["install"], version="0.0.1")
+        self.assertTrue(gate._requirements_problems("tool ssh-audit", other))
+
+
+class SmallRegistries(unittest.TestCase):
+    def test_the_test_registry_is_acceptable(self):
+        tools = registry.parse(registry_raw())
+        self.assertEqual(list(tools.profiles), ["fake-scan"])
+
+    def test_problems_are_listed_not_just_the_first(self):
+        raw = registry_raw(tools=[tool_raw(licence={"spdx": None}, reviewed="")])
+        with self.assertRaises(RegistryError) as caught:
+            registry.parse(raw)
+        self.assertIn("licence", str(caught.exception))
+        self.assertIn("reviewed", str(caught.exception))
+
+    def test_unknown_keys_and_placeholders_are_refused(self):
+        for profile in (profile_raw(surprise=True), profile_raw(argv=["{bin:fake}", "{nonsense}"]),
+                        profile_raw(argv=["{bin:fake}", "{path"]), profile_raw(argv=["/bin/sh", "{path}"]),
+                        profile_raw(argv=["{bin:fake}", "report"]),
+                        profile_raw(own_settings=["../outside"]), profile_raw(own_settings=["/etc/passwd"])):
+            with self.subTest(profile=profile), self.assertRaises(RegistryError):
+                registry.parse(registry_raw(profiles=[profile]))
+
+    def test_templates_render_with_literal_braces(self):
+        self.assertEqual(registry.render("{{{{json .}}}}", {}), "{{json .}}")
+        self.assertEqual(registry.render("{a}-{{x}}-{b:c}", {"a": 1, "b:c": 2}), "1-{x}-2")
+        self.assertEqual(registry.placeholders("{a}{{b}}{files:*.yml}"), ["a", "files:*.yml"])
+        with self.assertRaises(RegistryError):
+            registry.render("{missing}", {})
+
+    def test_install_order_puts_required_tools_first(self):
+        order = [tool.id for tool in registry.load().install_order(["nuclei"])]
+        self.assertLess(order.index("nuclei-templates"), order.index("nuclei"))
+
+
+if __name__ == "__main__":
+    unittest.main()

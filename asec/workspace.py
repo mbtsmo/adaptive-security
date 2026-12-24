@@ -16,7 +16,7 @@ MARKER = "asec.json"
 SCHEMA = 1
 TOOLKIT_ROOT = Path(__file__).resolve().parent.parent
 ENV_VARIABLE = "ASEC_WORKSPACE"
-_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}\Z")
 
 GITIGNORE = """\
 # Raw tool output can hold credentials, personal data and exploit detail.

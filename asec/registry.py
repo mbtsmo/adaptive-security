@@ -29,15 +29,15 @@ TARGET_KINDS = {
 }
 REQUEST_MODES = ("rate", "estimate", "none")
 
-_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_COMMIT = re.compile(r"^[0-9a-f]{40}$")
-_SEMVER = re.compile(r"^v\d+\.\d+\.\d+$")
-_H1 = re.compile(r"^h1:[A-Za-z0-9+/]{43}=$")
-_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}\Z")
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+_COMMIT = re.compile(r"^[0-9a-f]{40}\Z")
+_SEMVER = re.compile(r"^v\d+\.\d+\.\d+\Z")
+_H1 = re.compile(r"^h1:[A-Za-z0-9+/]{43}=\Z")
+_DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _TOKEN = re.compile(r"\{\{|\}\}|\{([^{}]*)\}|[{}]")
-_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
-_FILES = re.compile(r"^\{files:([A-Za-z0-9_.*/-]+)\}$")
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*\Z")
+_FILES = re.compile(r"^\{files:([A-Za-z0-9_.*/-]+)\}\Z")
 
 # What an argument template may contain. `bin:NAME` and `tool:NAME` point into
 # the tools prefix and `files:PATTERN` becomes the matching files under a code

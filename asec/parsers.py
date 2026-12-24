@@ -59,6 +59,17 @@ def _list(value):
     return [] if value is None else [value]
 
 
+def _service(context, address, port):
+    """How a finding names a network service: by the host that was asked for, when there was one.
+
+    A finding's identity includes this text. A host's address can change between
+    runs, and a finding that moved with it must not look like a fixed one, so
+    the address goes in the finding's detail instead.
+    """
+    host = getattr(context.target, "host", None)
+    return f"{host}:{port}" if host else f"{address}:{port}"
+
+
 def _inside(context, file):
     """A path a tool reported, relative to the scanned directory when it lies inside it.
 
@@ -113,7 +124,7 @@ def nuclei(context):
             "detail": {
                 "template": template,
                 "matcher": matcher or None,
-                "address": _text(item.get("ip")) or None,
+                "addresses": [_text(item.get("ip"))] if item.get("ip") else [],
                 "type": _text(item.get("type")) or None,
                 "tags": [_text(tag) for tag in _list(info.get("tags"))],
                 "cve": [_text(cve) for cve in _list(classification.get("cve-id"))],
@@ -128,6 +139,8 @@ def nuclei(context):
 
 _TESTSSL_SEVERITY = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
 _TESTSSL_NOT_CHECKED = ("WARN", "FATAL")
+# Said on every run on a machine without GOST engine support; it is about this machine, not the target.
+_TESTSSL_ABOUT_THIS_MACHINE = ("engine_problem",)
 
 
 def testssl(context):
@@ -142,10 +155,13 @@ def testssl(context):
                 continue
             check = _text(item.get("id"))
             severity = _text(item.get("severity")).upper()
-            service = f"{_text(item.get('ip'))}:{_text(item.get('port'))}"
+            address = _text(item.get("ip")).rsplit("/", 1)[-1] or _text(invocation.get("address"))
+            service = _service(context, address, _text(item.get("port")) or invocation.get("port"))
             text = _text(item.get("finding"))
+            if check in _TESTSSL_ABOUT_THIS_MACHINE:
+                continue
             if severity in _TESTSSL_NOT_CHECKED:
-                warnings.append(f"{service} {check}: {text}"[:300])
+                warnings.append(f"{service} ({address}) {check}: {text}"[:300])
             elif severity in _TESTSSL_SEVERITY:
                 findings.append({
                     "rule": check,
@@ -153,7 +169,8 @@ def testssl(context):
                     "severity": _TESTSSL_SEVERITY[severity],
                     "location": service,
                     "description": text,
-                    "detail": {"check": check, "cve": _text(item.get("cve")) or None,
+                    "detail": {"check": check, "addresses": [address] if address else [],
+                               "cve": _text(item.get("cve")) or None,
                                "cwe": _text(item.get("cwe")) or None, "hint": _text(item.get("hint")) or None},
                 })
     return findings, warnings
@@ -167,10 +184,12 @@ _SSH_KINDS = {"kex": "key exchange", "key": "host key", "enc": "cipher", "mac": 
 def ssh_audit(context):
     findings, warnings = [], []
     for invocation in context.invocations:
-        service = f"{invocation['address']}:{invocation['port']}"
+        address = _text(invocation["address"])
+        service = _service(context, address, invocation["port"])
         text = _read(invocation["stdout"])
         if not text.strip():
-            warnings.append(f"{service}: ssh-audit wrote no report (exit code {invocation['exit_code']})")
+            warnings.append(f"{service} ({address}): ssh-audit wrote no report "
+                            f"(exit code {invocation['exit_code']})")
             continue
         try:
             data = json.loads(text)
@@ -196,14 +215,14 @@ def ssh_audit(context):
                 "title": f"SSH server offers {len(grouped['fail'])} algorithms ssh-audit marks as failed",
                 "description": "The server accepts algorithms that ssh-audit rates as broken or unsafe. "
                                "Remove them from the server configuration.",
-                "detail": {"software": software, "algorithms": grouped["fail"]},
+                "detail": {"software": software, "addresses": [address], "algorithms": grouped["fail"]},
             })
         if grouped["warn"]:
             findings.append({
                 "rule": "ssh-weak-algorithms", "severity": "low", "location": service,
                 "title": f"SSH server offers {len(grouped['warn'])} algorithms ssh-audit warns about",
                 "description": "The server accepts algorithms that ssh-audit rates as weak.",
-                "detail": {"software": software, "algorithms": grouped["warn"]},
+                "detail": {"software": software, "addresses": [address], "algorithms": grouped["warn"]},
             })
         for cve in _list(data.get("cves")):
             if isinstance(cve, dict) and cve.get("name"):
@@ -211,7 +230,7 @@ def ssh_audit(context):
                     "rule": f"ssh-cve:{_text(cve.get('name'))}", "severity": "medium", "location": service,
                     "title": f"SSH software matches {_text(cve.get('name'))}",
                     "description": _text(cve.get("description")),
-                    "detail": {"software": software, "cvss": cve.get("cvssv2")},
+                    "detail": {"software": software, "addresses": [address], "cvss": cve.get("cvssv2")},
                 })
     return findings, warnings
 
@@ -387,6 +406,18 @@ def zizmor(context):
     return findings, []
 
 
+def merge(findings):
+    """One finding for each rule and place; the addresses it was seen at are collected."""
+    merged = {}
+    for item in findings:
+        key = (item.get("rule"), item.get("location"))
+        first = merged.setdefault(key, item)
+        if first is not item:
+            seen = first.setdefault("detail", {}).setdefault("addresses", [])
+            seen += [address for address in (item.get("detail") or {}).get("addresses", []) if address not in seen]
+    return list(merged.values())
+
+
 PARSERS = {
     "nuclei": nuclei,
     "testssl": testssl,
@@ -401,6 +432,7 @@ PARSERS = {
 def parse(name, context):
     """Findings and warnings from the reports of one run."""
     findings, warnings = PARSERS[name](context)
+    findings = merge(findings)
     if len(findings) > MAX_FINDINGS:
         warnings.append(f"the tool reported {len(findings):,} items; only the first {MAX_FINDINGS:,} are kept")
         findings = findings[:MAX_FINDINGS]

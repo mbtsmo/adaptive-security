@@ -58,6 +58,7 @@ class RunResult:
     new: list = field(default_factory=list)
     again: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+    notes: list = field(default_factory=list)
 
 
 @dataclass
@@ -473,7 +474,7 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
         out.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         out.mkdir(mode=0o700)
         (home / "tmp").mkdir(parents=True, mode=0o700)
-        warnings, invocations, found = [], [], []
+        warnings, notes, invocations, found = [], [], [], []
         try:
             if profile.builtin:
                 context = builtins.Context(decision=decision, target=target, out=out, options=options,
@@ -481,6 +482,7 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
                 outcome = builtins.BUILTINS[profile.builtin](context)
                 status, detail, found, warnings = outcome.status, outcome.detail, outcome.findings, \
                     outcome.warnings
+                notes = outcome.notes
             else:
                 status, detail, invocations, warnings = _run_argv(
                     profile, tools, prefix, decision, target, out, home, stop_reason, lab, options)
@@ -507,12 +509,14 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
         finished = timeutil.now_utc()
         evidence = _evidence(out)
         record = {
-            "schema": 1, "id": run_id, "engagement": decision.engagement, "profile": profile.id,
+            "schema": 1, "id": run_id, "sequence": len(load_runs(directory)) + 1,
+            "engagement": decision.engagement, "profile": profile.id,
             "title": profile.title, "tool": tool.id, "pin": tool.pin, "risk": profile.risk,
             "requested": decision.requested, "target": decision.target, "entry": decision.entry,
             "environment": decision.environment, "started": timeutil.iso(started),
             "finished": timeutil.iso(finished), "status": status, "detail": detail,
             "warnings": [findings_module.clean(item, 400) for item in warnings][:50],
+            "notes": [findings_module.clean(item, 400) for item in notes][:20],
             "decision": decision.record(), "options": options,
             "invocations": [{key: value for key, value in item.items() if key != "stdout"}
                             for item in invocations],
@@ -533,7 +537,7 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
                 "evidence_sha256": jsonio.sha256_hex(jsonio.canonical(evidence)),
                 "findings_new": len(new), "findings_again": len(again)})
         return RunResult(status, detail, run_id=run_id, decision=decision, record=record, new=new,
-                         again=again, warnings=record["warnings"])
+                         again=again, warnings=record["warnings"], notes=record["notes"])
 
 
 def load_runs(directory):
@@ -542,9 +546,12 @@ def load_runs(directory):
     if not runs.is_dir():
         return []
     records = []
-    for path in sorted(runs.glob("*.json"), reverse=True):
+    for path in runs.glob("*.json"):
         with contextlib.suppress(Exception):
             record = jsonio.read_json(path)
             if isinstance(record, dict) and record.get("id"):
                 records.append(record)
+    # Two runs can start in the same second, so the order they were made in is kept as a number.
+    records.sort(key=lambda record: (record.get("sequence", 0), str(record.get("started", "")), record["id"]),
+                 reverse=True)
     return records

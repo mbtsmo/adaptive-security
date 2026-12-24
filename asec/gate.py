@@ -18,12 +18,13 @@ For a profile:
   * the options each tool needs to stay inside what the profile promises.
 """
 
+import ipaddress
 import re
 
 from . import registry as registry_module
 
-_VERSION = re.compile(r"^v?\d+\.\d+(\.\d+)?$")
-_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.+!_-]+)$")
+_VERSION = re.compile(r"^v?\d+\.\d+(\.\d+)?\Z")
+_REQUIREMENT = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9.+!_-]+)\Z")
 _TARGET_PLACEHOLDERS = {
     "network": ("targets_file",),
     "application": ("target", "base_url", "address", "hostport"),
@@ -158,6 +159,31 @@ def _tool_problems(tool, covered):
     return problems
 
 
+_HOSTNAME = re.compile(r"^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(:\d+)?\Z")
+
+
+def _names_a_place(argument):
+    """Whether fixed text in a command line is an address, a network, a host name or a URL."""
+    for part in {argument, argument.partition("=")[2]}:
+        if not part:
+            continue
+        if "://" in part or _HOSTNAME.match(part):
+            return True
+        try:
+            ipaddress.ip_network(part.strip("[]"), strict=False)
+            return True
+        except ValueError:
+            pass
+        host, _, port = part.rpartition(":")
+        if host and port.isdigit():
+            try:
+                ipaddress.ip_address(host.strip("[]"))
+                return True
+            except ValueError:
+                pass
+    return False
+
+
 def _follows(argv, flag, wanted):
     return any(argument == flag and (wanted is None or (index + 1 < len(argv) and argv[index + 1] == wanted))
                for index, argument in enumerate(argv))
@@ -187,6 +213,16 @@ def _profile_problems(profile, tools):
         problems.append(f"{where}: the profile says it can skip excluded addresses but never receives them")
     if layer in ("network", "application") and profile["risk"] in ("passive",):
         problems.append(f"{where}: a profile that connects to the target cannot be passive")
+
+    for argument in argv[1:]:
+        if registry_module.placeholders(argument):
+            continue
+        if layer != "code" and _names_a_place(argument):
+            problems.append(f"{where}: {argument!r} names a target of its own; a target may only come from "
+                            "the scope guard")
+        if layer == "code" and (argument.startswith(("/", "~")) or ".." in argument.split("/")):
+            problems.append(f"{where}: {argument!r} names a path of its own; a path may only come from "
+                            "the scope guard")
 
     denied = DENIED.get(tool["id"])
     if denied:
