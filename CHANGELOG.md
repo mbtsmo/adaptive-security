@@ -25,6 +25,8 @@ is first. `asec --version` gives the toolkit's version.
     run gives warning of an expiry.
   - A scan of code records the commit that was checked out, read from the
     repository's files without running Git.
+  - CI lints the Python with a release of `ruff` pinned by version and by
+    hash.
   - Findings that keep their history across runs, with a recorded decision
     for each, and reports in Markdown or as one HTML page that list what was
     not checked beside what was.

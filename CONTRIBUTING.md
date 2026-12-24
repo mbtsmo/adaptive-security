@@ -31,9 +31,13 @@ Python 3.11 or newer is all the toolkit needs. There is nothing to install.
     shellcheck scripts/*.sh
     ruff check .
 
-The first three are what the workflow `validate.yml` runs on every pull
-request, on Python 3.11, 3.12, 3.13 and 3.14. `ruff` is run by hand with the
-settings in `ruff.toml`.
+These are what the workflow `validate.yml` runs on every pull request: the
+first three on Python 3.11, 3.12, 3.13 and 3.14, and `ruff` once, with the
+settings in `ruff.toml`. CI installs the release of `ruff` named in
+`.github/requirements-lint.txt` and checks each file against the hashes
+listed there, so a newer release cannot change what passes. To move to a
+newer one, change the version there, replace the hashes with the `sha256` of
+each file that PyPI lists for that release, and run `ruff check .` with it.
 
 The detector checks need the real tools, which are installed outside the
 repository:
