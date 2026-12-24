@@ -160,8 +160,10 @@ class TlsFixture:
 def certificates(directory, name):
     """Make throwaway certificates for `name` with the openssl command.
 
-    Returns a dict: `self_signed` and `signed` are (certificate, key) pairs, and
-    `authority` is the certificate of the throwaway authority that issued `signed`.
+    Returns a dict: `self_signed`, `signed` and `aging` are (certificate, key)
+    pairs, and `authority` is the certificate of the throwaway authority that
+    issued `signed` and `aging`. `aging` was issued ten days ago and has one
+    day left; the others are new and last two days.
     """
     openssl = shutil.which("openssl")
     if not openssl:
@@ -187,8 +189,22 @@ def certificates(directory, name):
         "extendedKeyUsage=serverAuth\n", encoding="utf-8")
     run("x509", "-req", "-in", "signed.csr", "-CA", "authority.pem", "-CAkey", "authority.key",
         "-CAcreateserial", "-out", "signed.pem", "-days", "2", "-extfile", "signed.ext")
+    # Only `openssl ca` can date a certificate in the past, and it wants a small database.
+    (directory / "issuing.cnf").write_text(
+        "[ca]\ndefault_ca=throwaway\n[throwaway]\ndatabase=issued.txt\nnew_certs_dir=issued\nserial=issued.serial\n"
+        "default_md=sha256\npolicy=any\nunique_subject=no\ncopy_extensions=none\n[any]\ncommonName=supplied\n",
+        encoding="utf-8")
+    (directory / "issued.txt").write_text("", encoding="utf-8")
+    (directory / "issued.serial").write_text("1000\n", encoding="utf-8")
+    (directory / "issued").mkdir(exist_ok=True)
+    now = dt.datetime.now(dt.timezone.utc)
+    run("ca", "-batch", "-notext", "-config", "issuing.cnf", "-cert", "authority.pem", "-keyfile", "authority.key",
+        "-in", "signed.csr", "-out", "aging.pem", "-extfile", "signed.ext",
+        "-startdate", (now - dt.timedelta(days=10)).strftime("%Y%m%d%H%M%SZ"),
+        "-enddate", (now + dt.timedelta(days=1)).strftime("%Y%m%d%H%M%SZ"))
     return {"self_signed": (str(directory / "self.pem"), str(directory / "self.key")),
             "signed": (str(directory / "signed.pem"), str(directory / "signed.key")),
+            "aging": (str(directory / "aging.pem"), str(directory / "signed.key")),
             "authority": str(directory / "authority.pem")}
 
 

@@ -2,7 +2,7 @@
 
 tcp-ports     which common TCP ports accept a connection
 dns-email     public DNS records that protect a domain's e-mail and certificates
-http-headers  security headers and cookie flags of one HTTP response
+http-headers  security headers and cookie flags of one HTTP response, and a certificate close to its end
 
 Each takes a Context and returns an Outcome. They connect only to the addresses
 the scope guard checked, at the rate it approved, and stop when asked to.
@@ -77,6 +77,7 @@ class Context:
     dns_port: int = 53
     connect_timeout: float = 3.0
     tls_context: object = None          # for tests: an ssl context that trusts a test CA
+    now: object = time.time             # for tests: the clock a certificate's remaining time is measured by
 
 
 @dataclass
@@ -448,11 +449,60 @@ def dns_email(context):
 
 # -- http-headers ------------------------------------------------------------
 
+# A certificate is reported when less than a fifth of its lifetime is left, or less than
+# thirty days where a fifth is more than that. A share, not a number of days, because
+# lifetimes run from under a week to over a year. Seven days or less is the higher severity.
+EXPIRY_SHARE = 5
+EXPIRY_DAYS = 30
+EXPIRY_URGENT_DAYS = 7
+DAY = 86400
+
+
+def _certificate_dates(certificate):
+    """(valid from, valid until) in seconds since 1970, or None where the certificate was not read."""
+    try:
+        return (ssl.cert_time_to_seconds(certificate["notBefore"]),
+                ssl.cert_time_to_seconds(certificate["notAfter"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _when(seconds):
+    return time.strftime("%Y-%m-%d %H:%M", time.gmtime(seconds))
+
+
+def _expiry_findings(where, dates, now):
+    """A finding when the verified certificate at `where` is close to its end."""
+    if not dates:
+        return []
+    start, end = dates
+    lifetime, left = end - start, max(end - now, 0)
+    if lifetime <= 0 or left >= min(lifetime / EXPIRY_SHARE, EXPIRY_DAYS * DAY):
+        return []
+    days = int(left // DAY)
+    remaining = _count(days, "day") if days else _count(int(left // 3600), "hour")
+    return [{
+        "rule": "certificate-expires-soon",
+        "severity": "medium" if left <= EXPIRY_URGENT_DAYS * DAY else "low",
+        "location": where,
+        "title": f"The certificate expires soon: {where}",
+        "description": f"The certificate is valid until {_when(end)} UTC, {remaining} after this run, out of a "
+                       f"lifetime of {_count(round(lifetime / DAY), 'day')}. Once it has expired, visitors get "
+                       "a warning and programs that call this address fail. Check that its renewal is working.",
+        "detail": {"valid_from": _when(start), "valid_until": _when(end), "days_left": days},
+    }]
+
+
 def _fetch(context, scheme, host, address, port, path, verify):
-    """One GET, sent to `address`. Returns (status, headers as a list of pairs, TLS problem or None)."""
+    """One GET, sent to `address`.
+
+    Returns (status, headers as a list of pairs, the dates of the certificate).
+    The dates are None for plain HTTP and for a certificate that was not verified.
+    """
     raw = socket.create_connection((str(address), port), timeout=context.connect_timeout)
     try:
         raw.settimeout(15)
+        dates = None
         if scheme == "https":
             tls = context.tls_context or ssl.create_default_context()
             if not verify:
@@ -460,6 +510,8 @@ def _fetch(context, scheme, host, address, port, path, verify):
                 tls.check_hostname = False
                 tls.verify_mode = ssl.CERT_NONE
             raw = tls.wrap_socket(raw, server_hostname=host)
+            if verify:
+                dates = _certificate_dates(raw.getpeercert())
         default = 443 if scheme == "https" else 80
         named = host if ":" not in host else f"[{host}]"
         connection = http.client.HTTPConnection(host, port, timeout=15)
@@ -468,7 +520,7 @@ def _fetch(context, scheme, host, address, port, path, verify):
             "Host": named if port == default else f"{named}:{port}",
             "User-Agent": USER_AGENT, "Accept": "*/*", "Connection": "close"})
         response = connection.getresponse()
-        return response.status, response.getheaders()
+        return response.status, response.getheaders(), dates
     finally:
         with contextlib.suppress(OSError):
             raw.close()
@@ -558,13 +610,13 @@ def http_headers(context):
         problem = None
         try:
             try:
-                status, headers = _fetch(context, scheme, host, address, port, path, verify=True)
+                status, headers, dates = _fetch(context, scheme, host, address, port, path, verify=True)
             except ssl.SSLCertVerificationError as error:
                 problem = error.verify_message or str(error)
                 reason = pace.wait(context.stop_reason)
                 if reason:
                     break
-                status, headers = _fetch(context, scheme, host, address, port, path, verify=False)
+                status, headers, dates = _fetch(context, scheme, host, address, port, path, verify=False)
         except (OSError, http.client.HTTPException) as error:
             outcome.warnings.append(f"{where}: no response ({error})")
             continue
@@ -575,9 +627,11 @@ def http_headers(context):
                 "description": f"This machine could not verify the certificate ({problem}). Visitors get a "
                                "warning, and an interception would look the same to them.",
             })
+        outcome.findings += _expiry_findings(where, dates, context.now())
         outcome.findings += _header_findings(scheme, where, status, headers)
         responses.append({"address": str(address), "url": where, "status": status,
                           "certificate_problem": problem,
+                          "certificate_valid_until": _when(dates[1]) + " UTC" if dates else None,
                           "headers": [[key, "(not recorded)" if key.lower() == "set-cookie" else value[:500]]
                                       for key, value in headers]})
         location = dict((key.lower(), value) for key, value in headers).get("location")

@@ -4,7 +4,7 @@
     {
       "id": "asec",
       "name": "asec built-in checks",
-      "purpose": "Checks written in this repository: TCP port discovery, DNS and e-mail records, HTTP response headers.",
+      "purpose": "Checks written in this repository: TCP port discovery, DNS and e-mail records, HTTP response headers and whether a certificate is trusted and how long it has left.",
       "homepage": "https://github.com/mbtsmo/adaptive-security",
       "licence": {"spdx": "MIT", "evidence": "LICENSE in this repository", "checked": "2026-12-24"},
       "status": "adopted",
@@ -447,8 +447,8 @@
     {
       "id": "http-headers",
       "tool": "asec",
-      "title": "HTTP response headers",
-      "description": "Fetches one URL once from each address the host has and checks the security headers and cookie flags in the answer. It requests only the URL it is given and follows no redirect, so it suits a scope that covers part of a site. A second request is made only when the certificate cannot be verified.",
+      "title": "HTTP response headers and certificate",
+      "description": "Fetches one URL once from each address the host has and checks the security headers and cookie flags in the answer. Over HTTPS it also reports a certificate this machine cannot verify, and one that is close to its end: less than a fifth of its lifetime left, or less than thirty days where a fifth is more than that. It does not grade protocols or ciphers; tls-certificate and tls-full do. It requests only the URL it is given and follows no redirect, so it suits a scope that covers part of a site. A second request is made only when the certificate cannot be verified.",
       "risk": "safe",
       "layer": "application",
       "target_kinds": ["url", "host"],
@@ -456,7 +456,7 @@
       "requests": {"mode": "estimate", "estimate": 2, "peak_rate": 1},
       "timeout_seconds": 60,
       "builtin": "http-headers",
-      "coverage_domains": ["HTTP and browser boundaries"]
+      "coverage_domains": ["Cryptography and secrets", "HTTP and browser boundaries"]
     },
     {
       "id": "ssh-audit",

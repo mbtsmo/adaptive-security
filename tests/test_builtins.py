@@ -1,6 +1,8 @@
 """The checks written in this repository: ports, DNS and e-mail records, HTTP headers."""
 
+import ssl
 import tempfile
+import time
 import types
 import unittest
 from pathlib import Path
@@ -9,7 +11,7 @@ from unittest import mock
 from tests.helpers import ROOT  # noqa: F401  (puts the repository on the import path)
 
 from asec import builtins, detectors, dns, registry
-from asec.lab import LOOPBACK, HttpFixture, Lab, TcpFixture, closed_port
+from asec.lab import LOOPBACK, HttpFixture, Lab, TcpFixture, certificates, closed_port
 from asec.targets import parse_target
 
 TOOLS = registry.load()
@@ -234,6 +236,90 @@ class HeaderCheck(unittest.TestCase):
             result = lab.run("http-headers", f"http://down.test:{closed_port()}/")
             self.assertEqual(result.status, "failed")
             self.assertEqual(lab.findings(result), [])
+
+
+class CertificateExpiry(unittest.TestCase):
+    DAY = 86400
+
+    def found(self, lifetime_days, days_left):
+        end = 2_000_000_000
+        return builtins._expiry_findings("https://site.test/", (end - lifetime_days * self.DAY, end),
+                                         end - days_left * self.DAY)
+
+    def severities(self, lifetime_days, days_left):
+        return [item["severity"] for item in self.found(lifetime_days, days_left)]
+
+    def test_a_certificate_is_reported_when_less_than_a_fifth_of_its_lifetime_is_left(self):
+        self.assertEqual(self.severities(90, 30), [])
+        self.assertEqual(self.severities(90, 18), [])             # exactly a fifth is not yet less than a fifth
+        self.assertEqual(self.severities(90, 17.9), ["low"])
+        self.assertEqual(self.severities(47, 10), [])
+        self.assertEqual(self.severities(47, 9), ["low"])
+
+    def test_seven_days_or_less_is_the_higher_severity(self):
+        self.assertEqual(self.severities(90, 7.1), ["low"])
+        self.assertEqual(self.severities(90, 7), ["medium"])
+        self.assertEqual(self.severities(90, 0.5), ["medium"])
+
+    def test_a_long_lived_certificate_is_reported_from_thirty_days(self):
+        self.assertEqual(self.severities(398, 60), [])            # a fifth would be almost eighty days
+        self.assertEqual(self.severities(398, 30), [])
+        self.assertEqual(self.severities(398, 29), ["low"])
+
+    def test_a_short_lived_certificate_is_not_reported_all_the_time(self):
+        self.assertEqual(self.severities(6, 3), [])               # renewed every few days, never near its end
+        self.assertEqual(self.severities(6, 1.3), [])
+        self.assertEqual(self.severities(6, 1), ["medium"])
+
+    def test_the_finding_gives_the_date_and_what_is_left(self):
+        finding, = self.found(90, 9.5)
+        self.assertEqual(finding["rule"], "certificate-expires-soon")
+        self.assertIn("valid until 2033-05-18 03:33 UTC, 9 days after this run", finding["description"])
+        self.assertIn("lifetime of 90 days", finding["description"])
+        self.assertEqual(finding["detail"]["days_left"], 9)
+        finding, = self.found(6, 0.2)
+        self.assertIn("4 hours after this run", finding["description"])
+
+    def test_a_certificate_whose_dates_could_not_be_read_is_not_guessed_at(self):
+        self.assertEqual(builtins._expiry_findings("https://site.test/", None, time.time()), [])
+        self.assertIsNone(builtins._certificate_dates({}))
+        self.assertIsNone(builtins._certificate_dates({"notBefore": "soon", "notAfter": "later"}))
+        self.assertEqual(builtins._certificate_dates({"notBefore": "Jan  1 00:00:00 2026 GMT",
+                                                      "notAfter": "Jan  2 00:00:00 2026 GMT"}),
+                         (1767225600, 1767312000))
+
+    def test_a_real_handshake_with_a_certificate_close_to_its_end(self):
+        with Lab(tools=TOOLS, hosts=["site.test"]) as lab:
+            made = certificates(lab.work, "site.test")
+            trust = {"tls_context": ssl.create_default_context(cafile=made["authority"])}
+            with HttpFixture(certificate=made["aging"]) as aging, HttpFixture(certificate=made["signed"]) as new:
+                result = lab.run("http-headers", f"https://site.test:{aging.port}/", lab={"builtin": trust})
+                self.assertEqual(result.status, "completed", result.detail)
+                expiring = [item for item in lab.findings(result) if item["rule"] == "certificate-expires-soon"]
+                self.assertEqual([item["severity"] for item in expiring], ["medium"])
+                self.assertIn("lifetime of 11 days", expiring[0]["description"])
+                evidence = (lab.evidence(result) / "headers.json").read_text(encoding="utf-8")
+                self.assertRegex(evidence, r'"certificate_valid_until": "\d{4}-\d\d-\d\d \d\d:\d\d UTC"')
+
+                result = lab.run("http-headers", f"https://site.test:{new.port}/", lab={"builtin": trust})
+                self.assertEqual(result.status, "completed", result.detail)
+                self.assertNotIn("certificate-expires-soon", [item["rule"] for item in lab.findings(result)])
+
+                # The same new certificate, seen a day and three quarters later.
+                later = dict(trust, now=lambda: time.time() + 1.75 * self.DAY)
+                result = lab.run("http-headers", f"https://site.test:{new.port}/", lab={"builtin": later})
+                self.assertIn("certificate-expires-soon", [item["rule"] for item in lab.findings(result)])
+
+    def test_a_certificate_that_is_not_trusted_has_no_dates_to_report(self):
+        with Lab(tools=TOOLS, hosts=["site.test"]) as lab:
+            made = certificates(lab.work, "site.test")
+            with HttpFixture(certificate=made["aging"]) as aging:
+                result = lab.run("http-headers", f"https://site.test:{aging.port}/")     # the authority is not trusted
+                rules = [item["rule"] for item in lab.findings(result)]
+                self.assertIn("certificate-not-trusted", rules)
+                self.assertNotIn("certificate-expires-soon", rules)
+                self.assertIn('"certificate_valid_until": null',
+                              (lab.evidence(result) / "headers.json").read_text(encoding="utf-8"))
 
 
 class DetectorCheck(unittest.TestCase):

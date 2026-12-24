@@ -172,6 +172,13 @@ def check_builtin(record, kit):
             if record.ran("header check completes on an untrusted certificate", result):
                 record.add("header check reports a certificate it cannot verify",
                            "certificate-not-trusted" in _rules(lab, result), str(_rules(lab, result)))
+        # The same hardened site, with a certificate that has one day left of eleven. The quiet
+        # result above, from a certificate that is new, is the control.
+        with HttpFixture(good, certificate=made["aging"]) as aging:
+            result = lab.run("http-headers", f"https://hardened.test:{aging.port}/", lab=trust)
+            if record.ran("header check completes on a certificate close to its end", result):
+                record.add("header check reports a certificate that is about to expire, and nothing else",
+                           _rules(lab, result) == ["certificate-expires-soon"], str(_rules(lab, result)))
 
 
 # -- Nuclei ------------------------------------------------------------------

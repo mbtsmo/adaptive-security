@@ -34,7 +34,7 @@ detector checks and traces show what the tool did with them.
 
 ### asec built-in checks (`asec`)
 
-Checks written in this repository: TCP port discovery, DNS and e-mail records, HTTP response headers.
+Checks written in this repository: TCP port discovery, DNS and e-mail records, HTTP response headers and whether a certificate is trusted and how long it has left.
 
 - Network: Connects only to the addresses the scope guard hands it, or, for DNS checks, to this machine's name servers.
 - Source: <https://github.com/mbtsmo/adaptive-security>
@@ -149,7 +149,7 @@ chooses the profile and the target, and the scope guard supplies everything else
 | `web-known-exploited` | active | Nuclei | host, ip | Known exploited vulnerabilities |
 | `tls-certificate` | safe | testssl.sh | host, ip | TLS certificate |
 | `tls-full` | active | testssl.sh | host, ip | TLS full audit |
-| `http-headers` | safe | asec built-in checks | url, host | HTTP response headers |
+| `http-headers` | safe | asec built-in checks | url, host | HTTP response headers and certificate |
 | `ssh-audit` | safe | ssh-audit | host, ip | SSH server algorithms |
 | `net-ports` | active | asec built-in checks | ip, cidr, host | Open TCP ports |
 | `net-services` | active | Nmap | ip, cidr, host | Service detection |
@@ -219,12 +219,12 @@ Every testssl.sh check: protocols, ciphers, certificate, HTTP security headers a
 - Port 443 unless the target names another.
 - Coverage domains: Domain and edge, Cryptography and secrets, HTTP and browser boundaries.
 
-### `http-headers`: HTTP response headers
+### `http-headers`: HTTP response headers and certificate
 
-Fetches one URL once from each address the host has and checks the security headers and cookie flags in the answer. It requests only the URL it is given and follows no redirect, so it suits a scope that covers part of a site. A second request is made only when the certificate cannot be verified.
+Fetches one URL once from each address the host has and checks the security headers and cookie flags in the answer. Over HTTPS it also reports a certificate this machine cannot verify, and one that is close to its end: less than a fifth of its lifetime left, or less than thirty days where a fifth is more than that. It does not grade protocols or ciphers; tls-certificate and tls-full do. It requests only the URL it is given and follows no redirect, so it suits a scope that covers part of a site. A second request is made only when the certificate cannot be verified.
 
 - Requests: about 2 to each address, at up to 1 a second; its speed cannot be set.
-- Coverage domains: HTTP and browser boundaries.
+- Coverage domains: Cryptography and secrets, HTTP and browser boundaries.
 
 ### `ssh-audit`: SSH server algorithms
 
@@ -330,7 +330,7 @@ need the review that a person, or an assistant following the skill, does by hand
 | Outbound connectivity | no profile |
 | Business logic | no profile |
 | Concurrency and integrity | no profile |
-| Cryptography and secrets | `tls-certificate`, `tls-full`, `ssh-audit`, `secrets`, `secrets-history` |
+| Cryptography and secrets | `tls-certificate`, `tls-full`, `http-headers`, `ssh-audit`, `secrets`, `secrets-history` |
 | Data and privacy | no profile |
 | Databases and storage | `net-ports` |
 | Dependencies and registries | `web-known-exploited`, `dependencies` |

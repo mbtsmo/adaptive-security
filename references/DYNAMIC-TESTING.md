@@ -68,7 +68,9 @@ needs the owner's approval.
     scripts/asec run <engagement> web-exposure www.example.com
 
 A new engagement's limits are one request a second and 100 requests a run.
-`http-headers` and `dns-email` fit inside them. `tls-certificate` does not:
+`http-headers` and `dns-email` fit inside them, and `http-headers` already
+reports a certificate that cannot be verified or is close to its end, so a
+daily run gives warning of an expiry. `tls-certificate` does not fit:
 testssl.sh makes about 60 requests to each address the name resolves to, at
 up to 5 a second, and cannot be slowed. The guard refuses it until the owner
 has approved limits that cover it for that scope entry, for example for a
