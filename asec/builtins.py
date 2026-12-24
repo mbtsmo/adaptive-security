@@ -88,6 +88,11 @@ class Outcome:
     notes: list = field(default_factory=list)         # limits of the check itself, true of every run
 
 
+def _count(number, noun, plural=None):
+    """'1 address', '2 addresses': a count with the right form of its noun."""
+    return f"{number:,} {noun if number == 1 else plural or noun + 's'}"
+
+
 def _write(context, name, data):
     path = context.out / name
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -258,7 +263,7 @@ def tcp_ports(context):
                                "banner": item["banner"] or None},
                 })
     if counts["unreachable"]:
-        outcome.warnings.append(f"{counts['unreachable']} connection attempts failed with a network error")
+        outcome.warnings.append(f"{_count(counts['unreachable'], 'connection attempt')} failed with a network error")
     if not addresses:
         outcome.status, outcome.detail = "failed", "every address in the target is excluded"
     elif reason == "budget":
@@ -269,8 +274,8 @@ def tcp_ports(context):
         outcome.status = "stopped" if reason == "stopped" else "incomplete"
         outcome.detail = f"{tried:,} of {of_total} connection attempts were made before the run ended"
     else:
-        outcome.detail = (f"{tried:,} connection attempts to {len(addresses):,} addresses; "
-                          f"{counts['open']} ports open")
+        outcome.detail = (f"{_count(tried, 'connection attempt')} to {_count(len(addresses), 'address', 'addresses')}; "
+                          f"{_count(counts['open'], 'port')} open")
     return outcome
 
 
@@ -437,7 +442,7 @@ def dns_email(context):
                              "may be unsigned, or the resolver may not validate")
     outcome.notes.append("DKIM was not checked: its records can only be found with the selector names "
                          "the domain uses")
-    outcome.detail = f"{data['queries']} DNS lookups through this machine's resolver"
+    outcome.detail = f"{_count(data['queries'], 'DNS lookup')} through this machine's resolver"
     return outcome
 
 
@@ -586,10 +591,11 @@ def http_headers(context):
     elif not responses:
         outcome.status, outcome.detail = "failed", "no address answered"
     else:
-        outcome.detail = f"{len(responses)} response" + ("s" if len(responses) != 1 else "") + " checked"
+        outcome.detail = f"{_count(len(responses), 'response')} checked"
         if len(responses) < len(decision.addresses):
             outcome.status = "incomplete"
-            outcome.detail += f"; {len(decision.addresses) - len(responses)} addresses did not answer"
+            outcome.detail += (f"; {_count(len(decision.addresses) - len(responses), 'address', 'addresses')} "
+                               "did not answer")
     return outcome
 
 

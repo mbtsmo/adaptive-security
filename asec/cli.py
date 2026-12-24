@@ -559,6 +559,11 @@ def cmd_profiles_show(args):
     return OK
 
 
+def cmd_gui(args):
+    from . import gui                       # only this command needs the web server
+    return gui.serve(_workspace(args), port=args.port, prefix=_prefix(args), open_browser=args.open, out=_out)
+
+
 # -- parser ------------------------------------------------------------------
 
 def build_parser():
@@ -705,6 +710,19 @@ def build_parser():
     sub = actions.add_parser("show", help="one profile in full")
     sub.add_argument("profile")
     sub.set_defaults(run=cmd_profiles_show)
+
+    sub = commands.add_parser(
+        "gui", help="open the local dashboard",
+        description="Serve the dashboard on 127.0.0.1 for this workspace. It prints an address that "
+                    "carries a key made for this session. Engagements are still created, activated "
+                    "and resumed from the command line.")
+    sub.add_argument("--port", type=int, default=0, metavar="N",
+                     help="the port to listen on (default: a free one chosen by the system)")
+    sub.add_argument("--open", action="store_true",
+                     help="also open the address in the default browser. Not on a machine you share: other "
+                          "users could see the address, with its key, while the browser starts")
+    sub.add_argument("--tools-dir", metavar="DIR", help="where the tools are installed")
+    sub.set_defaults(run=cmd_gui)
 
     sub = commands.add_parser("stop", help="emergency stop: nothing runs for this engagement")
     sub.add_argument("id")

@@ -15,6 +15,7 @@ import getpass
 import json
 import os
 import socket
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -79,12 +80,20 @@ class AuditLog:
         self.path = Path(path)
 
     def _lines(self):
-        try:
-            data = self.path.read_bytes()
-        except FileNotFoundError:
-            return []
-        if not data:
-            return []
+        # A reader does not take the writers' lock, so that a log on read-only storage can
+        # still be checked. It can therefore catch an entry while it is being written; a short
+        # wait tells that apart from a write that really was cut off.
+        for attempt in range(4):
+            try:
+                data = self.path.read_bytes()
+            except FileNotFoundError:
+                return []
+            if not data:
+                return []
+            if data.endswith(b"\n"):
+                break
+            if attempt < 3:
+                time.sleep(0.02)
         if not data.endswith(b"\n"):
             raise AuditError(f"{self.path} ends in the middle of a line; a write was interrupted. "
                              "Run 'asec audit verify' and repair the file before going on.")
