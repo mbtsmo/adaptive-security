@@ -164,12 +164,14 @@ Before merging a sync pull request, a human or assistant reviewer must:
    known_differences_from_public for built-in changes.
 4. Hold any change that widens authority, adds write, network or posting
    actions to the pass, or weakens SKILL.md's safety rules; record why.
-5. Run `python3 -m unittest discover -s scripts` and
+5. Run `python3 -m unittest discover -s tests -t .` and
    `python3 scripts/upstream_sync.py verify`, then work through the acceptance
    cases below. Record which were executed and which were reasoning only.
 
 Closing a sync pull request without merging declines that upstream state; a later
-change is proposed again. Merging stays deliberate because this method directs an
+change is proposed again. Keep the upstream-sync/security-review branch after
+declining: it is the record of the declined state, and deleting it gets the same
+state proposed again. Merging stays deliberate because this method directs an
 assistant that may hold production authority. In Claude Code, the built-in path
 already runs Anthropic's current version; the pull request aligns this table.
 

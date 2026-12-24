@@ -4,16 +4,27 @@ name: Upstream /security-review sync
 # and the copy bundled in Claude Code) and proposes them for review. See
 # "Upstream tracking" in references/SECURITY-REVIEW.md. Claude Code is only
 # downloaded and read; it is never executed or reproduced in logs.
+#
+# Privilege separation: `check` downloads and parses upstream bytes with a
+# read-only token. `propose` holds the write token; it never touches the
+# downloads, only the lock and two vendored files `check` hands over, and only
+# after confirming that nothing but the upstream state changed in them.
 
 on:
   schedule:
     - cron: "23 7 * * *" # daily, 07:23 UTC
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check and report only: push nothing, open nothing"
+        type: boolean
+        default: false
+      simulate_change:
+        description: "Test run: pretend upstream changed to exercise the proposal path (forces a dry run)"
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+permissions: {}
 
 concurrency:
   group: upstream-security-review-sync
@@ -21,19 +32,48 @@ concurrency:
 
 env:
   BRANCH: upstream-sync/security-review
+  PROPOSAL_TITLE: Sync Anthropic /security-review upstream
+  NO_PR_TITLE: "Upstream /security-review changed: review upstream-sync/security-review"
+  FAILURE_TITLE: Upstream /security-review sync is failing
 
 jobs:
-  sync:
+  check:
+    name: Check upstream
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    permissions:
+      contents: read # read this repository; this job gets no write access
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+      lock: ${{ steps.check.outputs.lock }}
+      command: ${{ steps.check.outputs.command }}
+      licence: ${{ steps.check.outputs.licence }}
+      summary: ${{ steps.check.outputs.summary }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Test sync script
-        run: python3 -m unittest discover -s scripts
+      - name: Test the sync script
+        run: python3 -m unittest tests.test_upstream_sync
 
-      - name: Verify vendored copy
+      - name: Verify the vendored copy
         run: python3 scripts/upstream_sync.py verify
+
+      - name: Simulate an upstream change (test runs only)
+        if: inputs.simulate_change == true
+        run: |
+          # Make the lock look stale so the proposal path can be exercised
+          # without waiting for upstream to change. The run is forced dry.
+          python3 - <<'PY'
+          import json
+          path = "references/upstream/sources.json"
+          with open(path, encoding="utf-8") as f:
+              lock = json.load(f)
+          lock["sources"]["builtin"]["body_sha256"] = "0" * 64
+          with open(path, "w", encoding="utf-8") as f:
+              json.dump(lock, f, indent=2)
+          PY
 
       - name: Check upstream
         id: check
@@ -42,25 +82,98 @@ jobs:
           python3 scripts/upstream_sync.py check --source all --apply --summary "$RUNNER_TEMP/summary.md"
           rc=$?
           set -e
+          if [ -s "$RUNNER_TEMP/summary.md" ]; then cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"; fi
           case "$rc" in
             0) echo "changed=false" >> "$GITHUB_OUTPUT" ;;
-            2) echo "changed=true" >> "$GITHUB_OUTPUT" ;;
+            2)
+              # Hand the proposal to the privileged job as data, never as code.
+              paths=$(python3 -c 'import json; s = json.load(open("references/upstream/sources.json"))["sources"]["public"]; print(s["vendored_path"]); print(s["vendored_license_path"])')
+              {
+                echo "changed=true"
+                echo "lock=$(base64 -w0 references/upstream/sources.json)"
+                echo "command=$(base64 -w0 "$(sed -n 1p <<< "$paths")")"
+                echo "licence=$(base64 -w0 "$(sed -n 2p <<< "$paths")")"
+                echo "summary=$(base64 -w0 "$RUNNER_TEMP/summary.md")"
+              } > "$RUNNER_TEMP/outputs"
+              # A job output is limited to 1 MB; fail loudly rather than drop one.
+              if [ "$(wc -c < "$RUNNER_TEMP/outputs")" -gt 900000 ]; then
+                echo "::error::the proposal is too large to hand over; review upstream by hand"
+                exit 1
+              fi
+              cat "$RUNNER_TEMP/outputs" >> "$GITHUB_OUTPUT"
+              ;;
             *) exit "$rc" ;;
           esac
 
-      - name: Propose update
-        if: steps.check.outputs.changed == 'true'
+  propose:
+    name: Propose update
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the proposal branch
+      pull-requests: write # open the sync pull request, or comment on an open one
+      issues: write # fall back to an issue when Actions may not open pull requests
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE: ${{ github.event.repository.default_branch }}
+      DRY_RUN: ${{ inputs.dry_run == true || inputs.simulate_change == true || github.ref_name != github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Stage and verify the proposal
+        id: stage
         env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.repository.default_branch }}
+          LOCK: ${{ needs.check.outputs.lock }}
+          COMMAND: ${{ needs.check.outputs.command }}
+          LICENCE: ${{ needs.check.outputs.licence }}
+          SUMMARY: ${{ needs.check.outputs.summary }}
         run: |
           set -euo pipefail
+          # Destinations come from this checkout's own lock, not from the proposal.
+          paths=$(python3 -c 'import json; s = json.load(open("references/upstream/sources.json"))["sources"]["public"]; print(s["vendored_path"]); print(s["vendored_license_path"])')
+          cp references/upstream/sources.json "$RUNNER_TEMP/base-lock.json"
+          base64 -d <<< "$LOCK" > references/upstream/sources.json
+          base64 -d <<< "$COMMAND" > "$(sed -n 1p <<< "$paths")"
+          base64 -d <<< "$LICENCE" > "$(sed -n 2p <<< "$paths")"
+          base64 -d <<< "$SUMMARY" > "$RUNNER_TEMP/summary.md"
+          # The vendored files must match the proposed hashes, and the proposal may
+          # change nothing in the lock except the upstream state itself.
+          python3 scripts/upstream_sync.py verify --base "$RUNNER_TEMP/base-lock.json"
+          echo "fingerprint=$(python3 scripts/upstream_sync.py fingerprint)" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the proposal
+        env:
+          FINGERPRINT: ${{ steps.stage.outputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          # In a dry run every change to the repository is printed, not made.
+          act() {
+            if [ "$DRY_RUN" = true ]; then
+              printf 'dry run, not executing:'; printf ' %q' "$@"; echo
+            else
+              "$@"
+            fi
+          }
+          # An open issue with exactly this title that a bot opened.
+          find_issue() {
+            gh issue list --state open --search "in:title \"$1\"" --limit 100 --json number,title,author \
+              | jq -r --arg t "$1" '[.[] | select(.title == $t and .author.is_bot)][0].number // empty'
+          }
+
+          gh auth setup-git
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
+          git switch -q -c "$BRANCH"
           git add references/upstream
-          git commit -q -m "Sync Anthropic /security-review upstream"
-          tree=$(git rev-parse HEAD:references/upstream)
+          if git diff --cached --quiet; then
+            echo "The proposal is identical to $BASE; nothing to propose."
+            exit 0
+          fi
+          git commit -q -m "$PROPOSAL_TITLE"
           {
             echo "The scheduled upstream check found a change to Anthropic's \`/security-review\`."
             echo
@@ -71,33 +184,36 @@ jobs:
             echo "Follow **Upstream tracking → Adopting an update** in \`references/SECURITY-REVIEW.md\`:"
             echo "review the upstream change, update the precedence table in this PR, and hold anything"
             echo "that would widen authority or weaken the skill's safety rules. Closing without merging"
-            echo "declines this upstream state."
+            echo "declines this upstream state; keep the branch so it is not proposed again."
             echo
-            echo "Upstream fingerprint: \`$tree\`"
+            echo "Upstream fingerprint: \`$FINGERPRINT\`"
           } > "$RUNNER_TEMP/body.md"
 
-          # Never overwrite an open PR: it may already carry review edits.
+          # Never overwrite an open PR: it may already carry review edits. Say
+          # once per upstream state that something newer exists.
           pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$pr" ]; then
             existing=$(gh pr view "$pr" --json body,comments --jq '.body, .comments[].body')
-            if grep -qF "$tree" <<< "$existing"; then
+            if grep -qF "$FINGERPRINT" <<< "$existing"; then
               echo "Open PR #$pr already carries this upstream state."
             else
-              gh pr comment "$pr" --body-file "$RUNNER_TEMP/body.md"
-              echo "Commented on open PR #$pr with a newer upstream state; branch left unchanged."
+              act gh pr comment "$pr" --body-file "$RUNNER_TEMP/body.md"
+              echo "Open PR #$pr holds an older upstream state; noted the newer one there and left the branch alone."
             fi
             exit 0
           fi
 
+          # No open PR. If the branch already holds this state, it was declined
+          # (PR closed without merging) or is waiting for review through the issue.
           if git fetch -q origin "$BRANCH" 2>/dev/null \
-              && [ "$(git rev-parse FETCH_HEAD:references/upstream)" = "$tree" ]; then
-            echo "This upstream state is already on $BRANCH (declined, or awaiting review via issue)."
+              && git show FETCH_HEAD:references/upstream/sources.json > "$RUNNER_TEMP/branch-lock.json" 2>/dev/null \
+              && [ "$(python3 scripts/upstream_sync.py fingerprint --lock "$RUNNER_TEMP/branch-lock.json" 2>/dev/null)" = "$FINGERPRINT" ]; then
+            echo "This upstream state is already on $BRANCH (declined, or awaiting review through the issue)."
             exit 0
           fi
 
-          git push -q --force origin "$BRANCH"
-          if ! gh pr create --base "$BASE" --head "$BRANCH" \
-              --title "Sync Anthropic /security-review upstream" --body-file "$RUNNER_TEMP/body.md"; then
+          act git push -q --force origin "HEAD:refs/heads/$BRANCH"
+          if ! act gh pr create --base "$BASE" --head "$BRANCH" --title "$PROPOSAL_TITLE" --body-file "$RUNNER_TEMP/body.md"; then
             {
               echo "A pull request could not be opened. Enable **Settings → Actions → General →"
               echo "Workflow permissions → Allow GitHub Actions to create and approve pull requests**,"
@@ -106,32 +222,52 @@ jobs:
               echo
               cat "$RUNNER_TEMP/body.md"
             } > "$RUNNER_TEMP/issue.md"
-            gh issue create --title "Upstream /security-review changed: review $BRANCH" \
-              --body-file "$RUNNER_TEMP/issue.md"
+            issue=$(find_issue "$NO_PR_TITLE")
+            if [ -n "$issue" ]; then
+              act gh issue comment "$issue" --body-file "$RUNNER_TEMP/issue.md"
+            else
+              act gh issue create --title "$NO_PR_TITLE" --body-file "$RUNNER_TEMP/issue.md"
+            fi
           fi
 
-      - name: Close recovered failure issue
-        if: success()
+  report:
+    name: Report sync health
+    needs: [check, propose]
+    # Real runs only: a dry run or a run from another branch must not open or
+    # close the health issue.
+    if: always() && inputs.dry_run != true && inputs.simulate_change != true && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # open, comment on or close the sync-failure issue
+    steps:
+      - name: Open, update or close the failure issue
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CHECK: ${{ needs.check.result }}
+          PROPOSE: ${{ needs.propose.result }}
         run: |
-          title="Upstream /security-review sync is failing"
-          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
-          if [ -n "$n" ]; then
-            gh issue comment "$n" --body "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID passed; upstream /security-review currency is current again."
-            gh issue close "$n" --reason completed
-          fi
-
-      - name: Report failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          title="Upstream /security-review sync is failing"
-          body="Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID failed. Until a run passes, adaptive-security treats upstream /security-review currency as blocked, not current."
-          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
-          if [ -n "$n" ]; then
-            gh issue comment "$n" --body "$body"
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          case "$CHECK/$PROPOSE" in
+            *cancelled*) echo "Run cancelled; sync health left as it was."; exit 0 ;;
+            success/success | success/skipped) healthy=true ;;
+            *) healthy=false ;;
+          esac
+          # An open issue with exactly this title that a bot opened.
+          issue=$(gh issue list --state open --search "in:title \"$FAILURE_TITLE\"" --limit 100 --json number,title,author \
+            | jq -r --arg t "$FAILURE_TITLE" '[.[] | select(.title == $t and .author.is_bot)][0].number // empty')
+          if [ "$healthy" = true ]; then
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "Run $run_url passed; upstream /security-review currency is current again."
+              gh issue close "$issue" --reason completed
+            fi
           else
-            gh issue create --title "$title" --body "$body"
+            body="Run $run_url failed (check: $CHECK, propose: $PROPOSE). Until a run passes, adaptive-security treats upstream /security-review currency as blocked, not current."
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "$body"
+            else
+              gh issue create --title "$FAILURE_TITLE" --body "$body"
+            fi
           fi
