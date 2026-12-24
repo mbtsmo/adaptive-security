@@ -5,9 +5,11 @@ Exit codes: 0 done, 1 error, 2 wrong usage, 3 refused by the scope guard,
 """
 
 import argparse
+import json
 import sys
 
-from . import __version__, audit, engagement as engagement_module, guard, lifecycle, registry, workspace
+from . import (__version__, audit, detectors, engagement as engagement_module, findings as findings_module,
+               guard, install as installer, lifecycle, registry, runner, watch, workspace)
 from .errors import AsecError, InvalidEngagement
 
 OK, ERROR, USAGE, REFUSED, BLOCKED = 0, 1, 2, 3, 4
@@ -214,9 +216,158 @@ def cmd_scope_check(args):
     tools = registry.load()
     profile = tools.profile(args.profile)
     decision = guard.authorize(directory, profile, args.target, tool_status=tools.status_of(profile),
-                               workspace_root=space.root, dry_run=True)
+                               workspace_root=space.root, dry_run=True, rate=args.rate)
     print_decision(decision)
     return OK if decision.allowed else REFUSED
+
+
+# -- runs --------------------------------------------------------------------
+
+def _options(pairs):
+    options = {}
+    for pair in pairs or []:
+        name, equals, value = pair.partition("=")
+        if not equals or not name:
+            raise AsecError(f"write an option as name=value, not {pair!r}")
+        options[name] = value
+    return options
+
+
+def _finding_line(item):
+    return f"  {item['id']}  {item['severity']:<8} {item['status']:<14} {item['title']}"
+
+
+def cmd_run(args):
+    space = _workspace(args)
+    result = runner.run(space, args.id, args.profile, args.target, rate=args.rate,
+                        options=_options(args.option), prefix=_prefix(args))
+    if result.decision is not None:
+        print_decision(result.decision)
+    if result.status == runner.REFUSED:
+        if result.decision is None or result.decision.allowed:
+            _out(f"REFUSED  {result.detail}")
+        return REFUSED
+    if result.status == runner.BLOCKED:
+        _out(f"BLOCKED  {result.detail}")
+        _out("Nothing was run. A blocked run is not a pass.")
+        return BLOCKED
+    record = result.record
+    _out()
+    _out(f"{result.status.upper()}  run {result.run_id}")
+    if result.detail:
+        _out(f"  {result.detail}")
+    for warning in result.warnings:
+        _out(f"  not checked: {warning}")
+    _out(f"  evidence     {space.root / record['evidence_dir']} ({len(record['evidence'])} files)")
+    stored = {item["id"]: item for item in findings_module.load(space.existing_engagement_dir(args.id))}
+    if result.new:
+        _out(f"  new findings ({len(result.new)}):")
+        for item in sorted((stored[key] for key in result.new), key=findings_module.sort_key):
+            _out("  " + _finding_line(item))
+    if result.again:
+        _out(f"  seen again: {len(result.again)} findings")
+    if not result.new and not result.again:
+        if result.status == runner.COMPLETED:
+            _out("  no findings. This covers only what the profile checks; see: asec profiles show "
+                 + args.profile)
+        else:
+            _out("  no findings so far, but the run did not complete, so this is not a clean result")
+    if result.status == runner.COMPLETED:
+        return OK
+    return OK if result.status == runner.NOT_APPLICABLE else ERROR
+
+
+def cmd_runs_list(args):
+    directory = _workspace(args).existing_engagement_dir(args.id)
+    records = runner.load_runs(directory)[: args.limit]
+    if not records:
+        _out("No runs yet.")
+        return OK
+    rows = [(record["id"], record["status"], record["target"],
+             len(record["findings"]["new"]) + len(record["findings"]["again"]),
+             len(record["warnings"])) for record in records]
+    _out(_table(rows, ("run", "status", "target", "findings", "not checked")))
+    return OK
+
+
+def cmd_runs_show(args):
+    space = _workspace(args)
+    directory = space.existing_engagement_dir(args.id)
+    matches = [record for record in runner.load_runs(directory) if record["id"].startswith(args.run_id)]
+    if len(matches) != 1:
+        raise AsecError(f"{args.run_id!r} matches {len(matches)} runs; see: asec runs list {args.id}")
+    record = matches[0]
+    _out(f"{record['id']}  {record['status']}")
+    _out(f"  profile   {record['profile']} ({record['risk']}) with {record['tool']} {record['pin']}")
+    _out(f"  target    {record['target']}  [{record['entry']}, {record['environment'] or 'local directory'}]")
+    _out(f"  when      {record['started']} to {record['finished']}, by {record['actor']}")
+    if record["detail"]:
+        _out(f"  detail    {record['detail']}")
+    for warning in record["warnings"]:
+        _out(f"  not checked: {warning}")
+    for invocation in record["invocations"]:
+        _out(f"  command {invocation['n']}: exit {invocation['exit_code']} after {invocation['seconds']} s"
+             + (f", ended early ({invocation['ended']})" if invocation["ended"] else ""))
+        _out("    " + " ".join(invocation["argv"]))
+    _out(f"  evidence  {space.root / record['evidence_dir']}")
+    for item in record["evidence"]:
+        _out(f"    {item['sha256'][:16]}  {item['bytes']:>10,}  {item['file']}")
+    return OK
+
+
+# -- findings ----------------------------------------------------------------
+
+def cmd_findings_list(args):
+    directory = _workspace(args).existing_engagement_dir(args.id)
+    items = findings_module.load(directory)
+    shown = [item for item in items
+             if (args.all or item["status"] in findings_module.OPEN)
+             and (not args.severity or item["severity"] in args.severity)]
+    counts = findings_module.summary(items)
+    _out("Open: " + ", ".join(f"{counts[severity]} {severity}" for severity in findings_module.SEVERITIES))
+    for item in sorted(shown, key=findings_module.sort_key):
+        _out(_finding_line(item))
+        _out(f"      {item['location']}")
+    if not shown:
+        _out("  nothing to show" + ("" if args.all else " (closed findings are listed with --all)"))
+    return OK
+
+
+def cmd_findings_show(args):
+    directory = _workspace(args).existing_engagement_dir(args.id)
+    item = findings_module.get(directory, args.finding)
+    _out(f"{item['id']}  {item['severity']}  {item['status']}: {findings_module.STATUS_MEANING[item['status']]}")
+    _out(f"  {item['title']}")
+    _out(f"  where      {item['location']}")
+    _out(f"  found by   {item['profile']} ({item['tool']}) against {item['target']}")
+    _out(f"  seen       {item['seen_count']} times, first {item['first_seen']}, last {item['last_seen']}")
+    if item["absent_since"]:
+        _out(f"  not found by run {item['absent_since']['run']} ({item['absent_since']['at']})")
+    if item["description"]:
+        _out(f"  {item['description']}")
+    for key, value in item["detail"].items():
+        if value in (None, [], ""):
+            continue
+        if isinstance(value, list):
+            _out(f"  {key}:")
+            for entry in value:
+                _out(f"    - {entry}")
+        else:
+            _out(f"  {key}: {value}")
+    for link in item["references"]:
+        _out(f"  see {link}")
+    _out(f"  covers     {', '.join(item['coverage_domains'])}")
+    for change in item["history"]:
+        _out(f"  {change['at']}  {change['from']} -> {change['to']} by {change['by']}"
+             + (f": {change['note']}" if change["note"] else ""))
+    return OK
+
+
+def cmd_findings_set(args):
+    directory = _workspace(args).existing_engagement_dir(args.id)
+    item = findings_module.set_status(directory, args.finding, args.status, note=args.note or "")
+    _out(f"{item['id']} is now {item['status']}: {findings_module.STATUS_MEANING[item['status']]}")
+    return OK
 
 
 # -- audit -------------------------------------------------------------------
@@ -242,6 +393,146 @@ def cmd_audit_show(args):
         data = entry["data"]
         detail = data.get("requested") or data.get("reason") or data.get("attested_by") or ""
         _out(f"{entry['seq']:>5}  {entry['ts']}  {entry['event']:<22} {entry['actor']}  {detail}")
+    return OK
+
+
+# -- tools and profiles ------------------------------------------------------
+
+def _prefix(args):
+    return installer.default_prefix() if not getattr(args, "tools_dir", None) else \
+        installer.Path(args.tools_dir).expanduser().resolve()
+
+
+def cmd_tools_list(args):
+    tools = registry.load()
+    prefix = _prefix(args)
+    rows = []
+    for tool in tools.tools.values():
+        if tool.status != "adopted":
+            state = "not adopted"
+        elif tool.runs_in != "session":
+            state = {"github-actions": "runs in GitHub Actions", "owner-vm": "runs on the owner's machine"}[
+                tool.runs_in]
+        else:
+            state = "ready" if not installer.verify(prefix, tool) else "needs install"
+        rows.append((tool.id, tool.status, tool.pin or "-", tool.licence.get("spdx") or "to verify", state))
+    _out(_table(rows, ("tool", "status", "pin", "licence", "here")))
+    _out()
+    _out(f"Tools directory: {prefix}")
+    return OK
+
+
+def cmd_tools_install(args):
+    tools = registry.load()
+    prefix = _prefix(args)
+    _out(f"Installing into {prefix}")
+
+    def report(result):
+        _out(f"  {result.tool:<18} {result.status:<10} {result.detail}")
+
+    results = installer.install(tools, prefix, args.tool or None, system_packages=args.system_packages,
+                                report=report)
+    if any(result.status == installer.FAILED for result in results):
+        return ERROR
+    if any(result.status == installer.BLOCKED for result in results):
+        _out("Some tools are blocked. A blocked tool is not installed; nothing that needs it will run.")
+        return BLOCKED
+    return OK
+
+
+def cmd_tools_verify(args):
+    tools = registry.load()
+    prefix = _prefix(args)
+    bad = 0
+    for tool in tools.install_order(args.tool or None):
+        if tool.runs_in != "session":
+            continue
+        problems = installer.verify(prefix, tool)
+        _out(f"  {tool.id:<18} {'ok' if not problems else 'NOT OK'}")
+        for problem in problems:
+            _out(f"      {problem}")
+        bad += bool(problems)
+    return ERROR if bad else OK
+
+
+def cmd_tools_check(args):
+    tools = registry.load()
+    prefix = _prefix(args)
+    _out(f"Checking detectors with the tools in {prefix}")
+    _out("Fixtures run on this machine only; nothing is sent to any other system"
+         + (", except package names to api.osv.dev for the OSV-Scanner check." if not args.tool
+            or "osv-scanner" in args.tool else "."))
+
+    def report(check):
+        _out(f"  {check.status:<8} {check.tool:<12} {check.name}" + (f": {check.detail}" if check.detail else ""))
+
+    checks = detectors.check(tools, prefix, args.tool or None, quick=args.quick, report=report)
+    counts = {status: sum(1 for check in checks if check.status == status)
+              for status in (detectors.PASS, detectors.FAIL, detectors.BLOCKED)}
+    _out(f"{counts[detectors.PASS]} passed, {counts[detectors.FAIL]} failed, {counts[detectors.BLOCKED]} blocked")
+    if counts[detectors.FAIL]:
+        _out("A failed check means a clean scan from that tool cannot be trusted. Do not use it until this passes.")
+        return ERROR
+    if counts[detectors.BLOCKED]:
+        _out("A blocked check is not a pass: that tool has not been shown to work on this machine.")
+        return BLOCKED
+    return OK
+
+
+def cmd_tools_outdated(args):
+    rows = watch.outdated(registry.load(), args.tool or None)
+    if args.json:
+        _out(json.dumps({"fingerprint": watch.fingerprint(rows), "rows": rows,
+                         "report": watch.report(rows) if watch.fingerprint(rows) else ""}, indent=2))
+        return OK
+    _out(_table([(row["tool"], row["pinned"] or "-", row["latest"] or "-", row["state"], row["note"])
+                 for row in rows], ("tool", "pinned", "latest", "state", "note")))
+    if any(row["state"] == watch.NEWER for row in rows):
+        _out()
+        _out("Nothing was changed. To adopt a newer release, follow references/TOOL-INTAKE.md.")
+    return OK
+
+
+def cmd_profiles_list(args):
+    tools = registry.load()
+    rows = [(profile.id, profile.risk, profile.layer, " ".join(profile.target_kinds),
+             tools.tools[profile.tool].name, profile.title) for profile in tools.profiles.values()]
+    _out(_table(rows, ("profile", "risk", "layer", "takes", "tool", "what it does")))
+    _out()
+    for risk in engagement_module.RISKS:
+        _out(f"  {risk:<8} {engagement_module.RISK_MEANING[risk]}")
+    return OK
+
+
+def cmd_profiles_show(args):
+    tools = registry.load()
+    profile = tools.profile(args.profile)
+    tool = tools.tools[profile.tool]
+    _out(f"{profile.title}  [{profile.id}]")
+    _out(f"  {profile.description}")
+    _out(f"  risk      {profile.risk}: {engagement_module.RISK_MEANING[profile.risk]}")
+    _out(f"  layer     {profile.layer}; takes {', '.join(profile.target_kinds)} targets")
+    _out(f"  tool      {tool.name} {tool.pin} ({tool.licence.get('spdx') or 'licence to verify'})")
+    requests = profile.requests
+    if requests["mode"] == "rate":
+        text = f"{requests['default_rate']:g} a second unless you ask for another rate"
+        if "estimate" in requests:
+            text += f"; needs about {requests['estimate']:,} requests"
+        _out(f"  requests  {text}")
+    elif requests["mode"] == "estimate":
+        _out(f"  requests  about {requests['estimate']:,}, up to {requests['peak_rate']:g} a second; "
+             "cannot be slowed")
+    else:
+        _out("  requests  none to the target")
+    if profile.external_services:
+        _out(f"  sends data to {', '.join(profile.external_services)}; the engagement must approve it")
+    if profile.argv:
+        _out("  command   " + " ".join(profile.argv))
+    for name, text in profile.options.items():
+        _out(f"  option    {name}: {text}")
+    if profile.notes:
+        _out(f"  note      {profile.notes}")
+    _out(f"  covers    {', '.join(profile.coverage_domains)}")
     return OK
 
 
@@ -295,6 +586,7 @@ def build_parser():
     sub.add_argument("id", help="engagement id")
     sub.add_argument("profile")
     sub.add_argument("target")
+    sub.add_argument("--rate", type=float, metavar="N", help="requests a second to ask for")
     sub.set_defaults(run=cmd_scope_check)
 
     group = commands.add_parser("audit", help="inspect an engagement's audit log")
@@ -306,6 +598,79 @@ def build_parser():
     sub.add_argument("id")
     sub.add_argument("--last", type=int, default=20, metavar="N", help="how many (0 for all)")
     sub.set_defaults(run=cmd_audit_show)
+
+    sub = commands.add_parser("run", help="run a profile against a target, if the scope guard allows it")
+    sub.add_argument("id", help="engagement id")
+    sub.add_argument("profile")
+    sub.add_argument("target")
+    sub.add_argument("--rate", type=float, metavar="N",
+                     help="requests a second, for profiles that take a rate (never above the approved rate)")
+    sub.add_argument("--option", action="append", metavar="NAME=VALUE", help="an option the profile lists")
+    sub.add_argument("--tools-dir", metavar="DIR", help="where the tools are installed")
+    sub.set_defaults(run=cmd_run)
+
+    group = commands.add_parser("runs", help="what has been run")
+    actions = group.add_subparsers(dest="action", metavar="action", required=True)
+    sub = actions.add_parser("list", help="the runs of an engagement, newest first")
+    sub.add_argument("id")
+    sub.add_argument("--limit", type=int, default=30)
+    sub.set_defaults(run=cmd_runs_list)
+    sub = actions.add_parser("show", help="one run: command, result and evidence files")
+    sub.add_argument("id")
+    sub.add_argument("run_id", help="the run id, or the start of it")
+    sub.set_defaults(run=cmd_runs_show)
+
+    group = commands.add_parser("findings", help="what the runs found, and what was decided about it")
+    actions = group.add_subparsers(dest="action", metavar="action", required=True)
+    sub = actions.add_parser("list", help="open findings, most severe first")
+    sub.add_argument("id")
+    sub.add_argument("--all", action="store_true", help="include fixed, verified, accepted and false positives")
+    sub.add_argument("--severity", action="append", choices=findings_module.SEVERITIES)
+    sub.set_defaults(run=cmd_findings_list)
+    sub = actions.add_parser("show", help="one finding in full")
+    sub.add_argument("id")
+    sub.add_argument("finding", help="the finding id, or the start of it")
+    sub.set_defaults(run=cmd_findings_show)
+    sub = actions.add_parser("set", help="record a decision about a finding")
+    sub.add_argument("id")
+    sub.add_argument("finding")
+    sub.add_argument("status", choices=[status for status in findings_module.STATUSES
+                                        if status not in ("lead", "reopened")])
+    sub.add_argument("--note", help="why; needed for false-positive and accepted")
+    sub.set_defaults(run=cmd_findings_set)
+
+    group = commands.add_parser("tools", help="install and check the pinned tools")
+    group.add_argument("--tools-dir", metavar="DIR",
+                       help="where tools are installed (default: $ASEC_TOOLS, or "
+                            f"{installer.SYSTEM_PREFIX})")
+    actions = group.add_subparsers(dest="action", metavar="action", required=True)
+    sub = actions.add_parser("list", help="every tool in the registry and whether it is ready here")
+    sub.set_defaults(run=cmd_tools_list)
+    sub = actions.add_parser("install", help="install adopted tools at their pinned versions")
+    sub.add_argument("tool", nargs="*", help="tool ids (default: all adopted tools that run here)")
+    sub.add_argument("--system-packages", action="store_true",
+                     help="allow apt-get to install the system packages a tool needs (needs root)")
+    sub.set_defaults(run=cmd_tools_install)
+    sub = actions.add_parser("check", help="prove each tool still finds a known problem and passes a clean "
+                                           "target, using fixtures on this machine")
+    sub.add_argument("tool", nargs="*", help="tool ids (default: every adopted tool that runs here)")
+    sub.add_argument("--quick", action="store_true", help="skip the slower second profile of each tool")
+    sub.set_defaults(run=cmd_tools_check)
+    sub = actions.add_parser("outdated", help="ask upstream whether newer releases exist; changes nothing")
+    sub.add_argument("tool", nargs="*")
+    sub.add_argument("--json", action="store_true", help="print the result as JSON")
+    sub.set_defaults(run=cmd_tools_outdated)
+    sub = actions.add_parser("verify", help="check installed tools are still the pinned ones")
+    sub.add_argument("tool", nargs="*")
+    sub.set_defaults(run=cmd_tools_verify)
+
+    group = commands.add_parser("profiles", help="what can be run, and at what risk")
+    actions = group.add_subparsers(dest="action", metavar="action", required=True)
+    sub = actions.add_parser("list", help="every profile")
+    sub.set_defaults(run=cmd_profiles_list)
+    sub = actions.add_parser("show", help="one profile in full")
+    sub.add_argument("profile")
+    sub.set_defaults(run=cmd_profiles_show)
 
     sub = commands.add_parser("stop", help="emergency stop: nothing runs for this engagement")
     sub.add_argument("id")

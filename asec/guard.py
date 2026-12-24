@@ -288,10 +288,20 @@ def _network_layer(engagement, target, profile, resolver, decision):
     return _most_restrictive(entries)
 
 
-def _application_layer(engagement, target, resolver, decision):
+def _application_layer(engagement, target, profile, resolver, decision):
     reasons = decision.reasons
     networks = [entry for entry in engagement.scope if entry.type == "cidr"]
     excluded_networks = [x for x in engagement.exclusions if x.type == "cidr"]
+
+    if profile.any_path:
+        # The tool requests paths of its own choosing, so one excluded path rules out the host.
+        for exclusion in engagement.exclusions:
+            other = exclusion.url if exclusion.type == "url" else None
+            if other is not None and ((other.host is not None and other.host == target.host)
+                                      or (other.ip is not None and other.ip == target.ip)):
+                reasons.append(
+                    f"{exclusion.value} is excluded ({exclusion.reason}); the profile {profile.id} chooses "
+                    "its own paths on a host and cannot be kept away from it")
 
     def url_excluded(exclusion):
         other = exclusion.url
@@ -415,12 +425,57 @@ def _code_layer(engagement, target, decision):
     return best[1]
 
 
+def _budget(profile, limits, decision, time_limit, rate):
+    """Fit the run into the approved request budget; returns the time limit that leaves."""
+    reasons = decision.reasons
+    requests = profile.requests
+    mode = requests.get("mode")
+    budget = limits.max_requests_per_run
+    runs = max(1, len(decision.addresses)) if profile.per_address else 1
+    if mode in ("rate", "estimate"):
+        decision.max_requests = budget
+    if mode == "rate":
+        wanted = float(requests["default_rate"]) if rate is None else float(rate)
+        decision.rate = min(wanted, limits.requests_per_second)
+        if wanted > limits.requests_per_second:
+            decision.notes.append(f"the rate is held to the approved {limits.requests_per_second:g} a second")
+        per_host = requests.get("per_host")
+        if per_host is not None:
+            # The tool sends a known number of probes to each address, so the count is checked up front.
+            hosts = sum(1 if target.network is None else target.network.num_addresses
+                        for target in decision.targets)
+            if per_host * hosts > budget:
+                reasons.append(
+                    f"the profile {profile.id} sends up to about {per_host:,} probes to each of {hosts:,} "
+                    f"addresses ({per_host * hosts:,} in all); the approved budget is {budget:,} a run "
+                    "(limits.max_requests_per_run)")
+        elif not requests.get("counts"):
+            # Nothing bounds how many requests the tool makes except how long it runs at this rate.
+            time_limit = min(time_limit, budget / decision.rate)
+    elif rate is not None:
+        reasons.append(f"the profile {profile.id} does not take a rate")
+    estimate = requests.get("estimate")
+    if estimate is not None and estimate * runs > budget:
+        per = f" for each of {runs} addresses" if runs > 1 else ""
+        reasons.append(
+            f"the profile {profile.id} makes about {estimate:,} requests{per}; the approved budget "
+            f"is {budget:,} a run (limits.max_requests_per_run)")
+    peak = requests.get("peak_rate")
+    if peak is not None and peak > limits.requests_per_second:
+        reasons.append(
+            f"the profile {profile.id} makes up to about {peak:g} requests a second and cannot be slowed; "
+            f"the approved rate is {limits.requests_per_second:g} a second (limits.requests_per_second)")
+    return time_limit
+
+
 def authorize(directory, profile, requested, *, tool_status="adopted", now=None, resolver=None,
-              workspace_root=None, dry_run=False, record=True):
+              workspace_root=None, dry_run=False, record=True, rate=None):
     """Decide whether `profile` may run against `requested` under the engagement in `directory`.
 
     Always returns a Decision. When `record` is true the decision is appended to
-    the audit log, and a decision that cannot be recorded is a refusal.
+    the audit log, and a decision that cannot be recorded is a refusal. `rate`
+    asks for a request rate other than the profile's; the engagement's limit
+    still caps it.
     """
     directory = Path(directory)
     now = now or timeutil.now_utc()
@@ -475,7 +530,7 @@ def authorize(directory, profile, requested, *, tool_status="adopted", now=None,
         if profile.layer == "network":
             entry = _network_layer(engagement, target, profile, resolver, decision)
         elif profile.layer == "application":
-            entry = _application_layer(engagement, target, resolver, decision)
+            entry = _application_layer(engagement, target, profile, resolver, decision)
         elif profile.layer == "dns":
             entry = _dns_layer(engagement, target, decision)
         elif profile.layer == "code":
@@ -504,19 +559,11 @@ def authorize(directory, profile, requested, *, tool_status="adopted", now=None,
 
         limits = engagement.limits_for(entry) if entry.type != "path" else engagement.limits
         decision.concurrency = limits.concurrency
-        time_limit = min(left, profile.timeout_seconds)
-        mode = profile.requests.get("mode")
-        if mode == "rate":
-            decision.rate = min(float(profile.requests["default_rate"]), limits.requests_per_second)
-            decision.max_requests = limits.max_requests_per_run
-            time_limit = min(time_limit, limits.max_requests_per_run / decision.rate)
-        elif mode == "estimate":
-            decision.max_requests = limits.max_requests_per_run
-            if profile.requests["estimate"] > limits.max_requests_per_run:
-                reasons.append(
-                    f"the profile {profile.id} makes about {profile.requests['estimate']:,} requests; "
-                    f"the approved budget is {limits.max_requests_per_run:,} a run "
-                    "(limits.max_requests_per_run)")
+        if rate is not None and (isinstance(rate, bool) or not isinstance(rate, (int, float))
+                                 or not rate > 0 or rate != rate or rate == float("inf")):
+            reasons.append("the rate asked for must be a number above zero")
+            raise _Refuse
+        time_limit = _budget(profile, limits, decision, min(left, profile.timeout_seconds), rate)
         decision.time_limit = max(0, int(time_limit))
         if not reasons and decision.time_limit < MIN_SECONDS:
             reasons.append(f"only {decision.time_limit} seconds remain before the authorization, the "

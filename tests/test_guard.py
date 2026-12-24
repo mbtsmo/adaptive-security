@@ -151,6 +151,33 @@ class ApplicationLayer(GuardCase):
         self.refused(WEB_ATTACK, "https://www.example.com/", "attack-class profiles never run on production")
 
 
+class HostLevelScanners(GuardCase):
+    """A scanner that picks its own paths cannot keep to a path, or away from one."""
+
+    SWEEP = profile("web-sweep", risk="active", target_kinds=("host", "ip"), any_path=True,
+                    requests={"mode": "rate", "default_rate": 1})
+
+    def test_one_excluded_path_rules_out_the_whole_host(self):
+        self.workspace.change(lambda raw: raw["scope"].append(
+            {"id": "portal-host", "type": "host", "value": "portal.example.com",
+             "environment": "production", "max_risk": "active"}))
+        ApplicationLayer.reactivate(self)
+        self.refused(self.SWEEP, "portal.example.com", "https://portal.example.com/app/admin/ is excluded",
+                     "chooses its own paths")
+        careful = profile("one-url", target_kinds=("url", "host"))
+        self.allowed(careful, "portal.example.com")           # a tool that fetches only what it is given
+
+    def test_it_cannot_be_pointed_at_a_scope_that_is_only_part_of_a_site(self):
+        self.refused(self.SWEEP, "https://portal.example.com/app/", "takes host or ip targets")
+        self.refused(self.SWEEP, "portal.example.com", "is not in scope",
+                     "only https://portal.example.com/app/ is in scope")
+
+    def test_a_host_with_no_excluded_paths_is_allowed(self):
+        self.workspace.change(lambda raw: raw["scope"][2].update(max_risk="active"))
+        ApplicationLayer.reactivate(self)
+        self.allowed(self.SWEEP, "www.example.com")
+
+
 class NetworkLayer(GuardCase):
     def test_an_address_inside_an_in_scope_network_is_allowed(self):
         decision = self.allowed(SCAN, "203.0.113.7")
@@ -286,8 +313,41 @@ class TimeAndState(GuardCase):
         self.assertEqual(lab.time_limit, 2000)
         heavy = profile("heavy", requests={"mode": "estimate", "estimate": 5000})
         self.refused(heavy, "https://www.example.com/", "about 5,000 requests", "budget is 2,000")
-        light = profile("light", requests={"mode": "estimate", "estimate": 60})
+        light = profile("light", requests={"mode": "estimate", "estimate": 60, "peak_rate": 2})
         self.assertIsNone(self.allowed(light, "https://www.example.com/").rate)
+
+    def test_a_rate_can_be_asked_for_but_never_above_the_approved_one(self):
+        scan = profile("scan", requests={"mode": "rate", "default_rate": 1}, timeout_seconds=7200)
+        self.assertEqual(self.allowed(scan, "https://www.example.com/").rate, 1.0)
+        self.assertEqual(self.allowed(scan, "https://www.example.com/", rate=1.5).rate, 1.5)
+        raised = self.allowed(scan, "https://www.example.com/", rate=40)
+        self.assertEqual(raised.rate, 2.0)
+        self.assertIn("held to the approved 2 a second", " ".join(raised.notes))
+        for bad in (0, -1, float("nan"), float("inf"), True, "5"):
+            self.refused(scan, "https://www.example.com/", "must be a number above zero", rate=bad)
+        fixed = profile("fixed", requests={"mode": "estimate", "estimate": 10, "peak_rate": 1})
+        self.refused(fixed, "https://www.example.com/", "does not take a rate", rate=1)
+
+    def test_a_scan_that_needs_more_requests_than_approved_is_refused_not_cut_short(self):
+        sweep = profile("sweep", requests={"mode": "rate", "default_rate": 1, "estimate": 3200},
+                        timeout_seconds=7200)
+        self.refused(sweep, "https://www.example.com/", "about 3,200 requests", "budget is 2,000")
+        self.workspace.change(lambda raw: raw["limits"].update(max_requests_per_run=4000))
+        ApplicationLayer.reactivate(self)
+        self.assertEqual(self.allowed(sweep, "https://www.example.com/").time_limit, 4000)
+
+    def test_a_tool_that_runs_once_for_each_address_needs_the_budget_for_all_of_them(self):
+        self.resolver.table["www.example.com"] = ["203.0.113.10", "203.0.113.12", "203.0.113.13"]
+        each = profile("tls", requests={"mode": "estimate", "estimate": 900, "peak_rate": 2},
+                       per_address=True)
+        self.refused(each, "www.example.com", "about 900 requests for each of 3 addresses")
+        once = profile("tls-once", requests={"mode": "estimate", "estimate": 900, "peak_rate": 2})
+        self.allowed(once, "www.example.com")
+
+    def test_a_tool_that_cannot_be_slowed_is_refused_where_it_would_be_too_fast(self):
+        fast = profile("handshakes", requests={"mode": "estimate", "estimate": 60, "peak_rate": 5})
+        self.refused(fast, "https://www.example.com/", "up to about 5 requests a second",
+                     "approved rate is 2 a second")
 
     def test_a_draft_or_suspended_or_closed_engagement_runs_nothing(self):
         lifecycle.suspend(self.workspace.directory, "client asked for a pause")

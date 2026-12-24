@@ -35,12 +35,20 @@ _COMMIT = re.compile(r"^[0-9a-f]{40}$")
 _SEMVER = re.compile(r"^v\d+\.\d+\.\d+$")
 _H1 = re.compile(r"^h1:[A-Za-z0-9+/]{43}=$")
 _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
-_PLACEHOLDER = re.compile(r"\{([a-z_]+(?::[a-z0-9._-]+)?)\}")
+_TOKEN = re.compile(r"\{\{|\}\}|\{([^{}]*)\}|[{}]")
+_ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_FILES = re.compile(r"^\{files:([A-Za-z0-9_.*/-]+)\}$")
 
 # What an argument template may contain. `bin:NAME` and `tool:NAME` point into
-# the tools prefix; the rest are filled in from the guard's decision.
-PLACEHOLDERS = ("target", "host", "port", "hostport", "address", "url", "path", "out", "rate",
-                "concurrency", "exclude_file", "targets_file", "seconds")
+# the tools prefix and `files:PATTERN` becomes the matching files under a code
+# target; the rest are filled in from the guard's decision.
+PLACEHOLDERS = ("target", "base_url", "host", "port", "hostport", "address", "n", "path", "out", "home", "rate",
+                "rate_count", "rate_seconds", "concurrency", "exclude_file", "targets_file",
+                "resolvers_file", "seconds")
+PREFIXED = ("bin", "tool", "files")
+# Variables a profile may not set: they would change what runs, or where it sends data.
+FORBIDDEN_ENV = ("PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "HTTP_PROXY",
+                 "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY")
 
 
 @dataclass(frozen=True)
@@ -56,6 +64,7 @@ class Tool:
     network: str
     detector: str | None = None
     requires: tuple = ()
+    system: tuple = ()                  # (command, package that provides it)
     added: str = ""
     reviewed: str = ""
     notes: str = ""
@@ -72,8 +81,10 @@ class Tool:
         if method == "pip":
             return install["version"]
         if method == "apt":
-            return f"{install['package']} >= {install['minimum_version']} (system package)"
-        return install.get("version", "")
+            return f"{install['minimum_version']} or newer (system package)"
+        if method == "manual" and "commit" in install:
+            return f"{install['tag']} ({install['commit'][:12]})"
+        return ""
 
 
 @dataclass(frozen=True)
@@ -93,10 +104,15 @@ class Profile:
     external_services: tuple = ()
     excludes: bool = False
     per_address: bool = False
+    any_path: bool = False
     default_port: int | None = None
     coverage_domains: tuple = ()
     ok_exit_codes: tuple = (0,)
-    outputs: tuple = ()
+    env: dict = field(default_factory=dict)
+    copy: dict = field(default_factory=dict)
+    options: dict = field(default_factory=dict)
+    own_settings: tuple = ()
+    notes: str = ""
 
 
 @dataclass(frozen=True)
@@ -188,11 +204,82 @@ def _problems_for_install(where, install, problems):
     elif method == "manual":
         need("instructions")
         if "commit" in install:
+            need("repository")
+            need("tag")
             need("commit", _COMMIT, "a full 40-character commit ID")
+    known = {
+        "go-install": {"module", "package", "version", "h1", "binary"},
+        "git": {"url", "tag", "commit", "directory", "links"},
+        "pip": {"package", "version", "requirements", "binary"},
+        "apt": {"package", "minimum_version", "binary"},
+        "github-action": {"repository", "tag", "commit", "image"},
+        "manual": {"instructions", "repository", "tag", "commit"},
+        "bundled": set(),
+    }[method] | {"method"}
+    for key in install:
+        if key not in known:
+            problems.append(f"{where} has an unknown key {key!r}")
+    links = install.get("links", {})
+    if not isinstance(links, dict) or any(
+            not re.fullmatch(r"[A-Za-z0-9._-]+", str(name)) or not isinstance(path, str)
+            or path.startswith("/") or ".." in path.split("/") for name, path in links.items()):
+        problems.append(f"{where}.links must map a command name to a path inside the directory")
+    for key in ("binary", "directory"):
+        if key in install and not re.fullmatch(r"[A-Za-z0-9._-]+", str(install[key])):
+            problems.append(f"{where}.{key} must be a plain name")
+
+
+def _positive(value):
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and 0 < value < float("inf")
+
+
+def placeholders(text):
+    """The placeholder names in a template. Raises RegistryError on a stray brace."""
+    names = []
+    for match in _TOKEN.finditer(text):
+        if match.group(0) in ("{{", "}}"):
+            continue
+        if match.group(1) is None:
+            raise RegistryError(f"{text!r} has a stray brace; write {{{{ or }}}} for a literal one")
+        names.append(match.group(1))
+    return names
+
+
+def render(text, values):
+    """Fill a template in. `values` maps a placeholder name, prefix included, to its text."""
+    def replace(match):
+        token = match.group(0)
+        if token == "{{":
+            return "{"
+        if token == "}}":
+            return "}"
+        if match.group(1) is None:
+            raise RegistryError(f"{text!r} has a stray brace")
+        try:
+            return str(values[match.group(1)])
+        except KeyError:
+            raise RegistryError(f"nothing is known for {{{match.group(1)}}} in {text!r}") from None
+    return _TOKEN.sub(replace, text)
+
+
+def _template_problems(where, text):
+    try:
+        names = placeholders(text)
+    except RegistryError as error:
+        return [f"{where}: {error}"]
+    found = []
+    for name in names:
+        base, _, argument = name.partition(":")
+        if base in PREFIXED:
+            if not re.fullmatch(r"[A-Za-z0-9_.*/-]+", argument):
+                found.append(f"{where}: {{{base}:...}} needs a plain name")
+        elif argument or base not in PLACEHOLDERS:
+            found.append(f"{where} uses the unknown placeholder {{{name}}}")
+    return found
 
 
 def problems_in(raw):
-    """Every structural problem in the parsed registry. Policy lives in the tests."""
+    """Every structural problem in the parsed registry. The intake rules are in gate.py."""
     problems = []
     if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
         return [f"schema must be {SCHEMA}"]
@@ -211,7 +298,7 @@ def problems_in(raw):
             problems.append(f"{where} is listed twice")
         tool_ids.add(tool["id"])
         allowed = {"id", "name", "purpose", "homepage", "licence", "status", "runs_in", "install",
-                   "network", "detector", "requires", "added", "reviewed", "notes"}
+                   "network", "detector", "requires", "system", "added", "reviewed", "notes"}
         for key in tool:
             if key not in allowed:
                 problems.append(f"{where} has an unknown key {key!r}")
@@ -224,8 +311,14 @@ def problems_in(raw):
             problems.append(f"{where}.status must be one of {', '.join(STATUSES)}")
         if tool.get("runs_in") not in RUNS_IN:
             problems.append(f"{where}.runs_in must be one of {', '.join(RUNS_IN)}")
-        if not isinstance(tool.get("licence"), dict):
-            problems.append(f"{where}.licence must be an object")
+        licence = tool.get("licence")
+        if not isinstance(licence, dict) or set(licence) - {"spdx", "evidence", "checked", "notes"}:
+            problems.append(f"{where}.licence must hold spdx, evidence, checked and optional notes")
+        system = tool.get("system", [])
+        if not isinstance(system, list) or any(
+                not isinstance(item, dict) or set(item) != {"command", "package"}
+                or not all(isinstance(value, str) and value for value in item.values()) for item in system):
+            problems.append(f"{where}.system must list a command and the package that provides it")
         if not _DATE.match(str(tool.get("added", ""))):
             problems.append(f"{where}.added must be a date")
         _problems_for_install(f"{where}.install", tool.get("install"), problems)
@@ -250,7 +343,8 @@ def problems_in(raw):
         profile_ids.add(profile["id"])
         allowed = {"id", "tool", "title", "description", "risk", "layer", "target_kinds", "requests",
                    "timeout_seconds", "argv", "builtin", "parser", "external_services", "excludes",
-                   "per_address", "default_port", "coverage_domains", "ok_exit_codes", "outputs"}
+                   "per_address", "any_path", "default_port", "coverage_domains", "ok_exit_codes",
+                   "env", "copy", "options", "own_settings", "notes"}
         for key in profile:
             if key not in allowed:
                 problems.append(f"{where} has an unknown key {key!r}")
@@ -271,12 +365,34 @@ def problems_in(raw):
         requests = profile.get("requests")
         if not isinstance(requests, dict) or requests.get("mode") not in REQUEST_MODES:
             problems.append(f"{where}.requests.mode must be one of {', '.join(REQUEST_MODES)}")
-        elif requests["mode"] == "rate" and not (
-                isinstance(requests.get("default_rate"), (int, float)) and requests["default_rate"] > 0):
-            problems.append(f"{where}.requests.default_rate must be a positive number")
-        elif requests["mode"] == "estimate" and not (
-                isinstance(requests.get("estimate"), int) and requests["estimate"] > 0):
-            problems.append(f"{where}.requests.estimate must be a positive whole number")
+        else:
+            mode = requests["mode"]
+            for key in requests:
+                if key not in ("mode", "default_rate", "estimate", "peak_rate", "per_host", "counts",
+                               "measured"):
+                    problems.append(f"{where}.requests has an unknown key {key!r}")
+            if mode == "rate" and not _positive(requests.get("default_rate")):
+                problems.append(f"{where}.requests.default_rate must be a positive number")
+            if mode != "rate" and "default_rate" in requests:
+                problems.append(f"{where}.requests.default_rate belongs to mode 'rate' only")
+            if mode == "estimate" or "estimate" in requests:
+                estimate = requests.get("estimate")
+                if isinstance(estimate, bool) or not isinstance(estimate, int) or estimate <= 0 \
+                        or mode == "none":
+                    problems.append(f"{where}.requests.estimate must be a positive whole number")
+            if "peak_rate" in requests and (mode != "estimate" or not _positive(requests["peak_rate"])):
+                problems.append(f"{where}.requests.peak_rate must be a positive number, in mode 'estimate'")
+            if mode == "estimate" and layer in ("network", "application") and "peak_rate" not in requests:
+                problems.append(f"{where}: a profile that cannot be slowed must state its peak_rate")
+            per_host = requests.get("per_host")
+            if "per_host" in requests and (mode != "rate" or layer != "network" or isinstance(per_host, bool)
+                                           or not isinstance(per_host, int) or per_host <= 0):
+                problems.append(f"{where}.requests.per_host must be a positive whole number, on a network "
+                                "profile in mode 'rate'")
+            if "counts" in requests and (requests["counts"] is not True or mode != "rate"
+                                         or profile.get("builtin") is None):
+                problems.append(f"{where}.requests.counts is for a built-in check in mode 'rate' that counts "
+                                "its own requests")
         timeout = profile.get("timeout_seconds")
         if isinstance(timeout, bool) or not isinstance(timeout, int) or not 1 <= timeout <= 86_400:
             problems.append(f"{where}.timeout_seconds must be from 1 to 86400")
@@ -288,16 +404,51 @@ def problems_in(raw):
                 problems.append(f"{where}.argv must be a list of non-empty strings")
             else:
                 for argument in argv:
-                    for name in _PLACEHOLDER.findall(argument):
-                        base = name.split(":")[0]
-                        if base not in PLACEHOLDERS and base not in ("bin", "tool"):
-                            problems.append(f"{where}.argv uses the unknown placeholder {{{name}}}")
-                first = argv[0]
-                if not (first.startswith("{bin:") or first.startswith("{tool:")):
+                    problems.extend(_template_problems(f"{where}.argv", argument))
+                    if "{files:" in argument and (layer != "code" or not _FILES.match(argument)):
+                        problems.append(f"{where}.argv: {{files:PATTERN}} must be a whole argument of a "
+                                        "code profile, with a plain pattern")
+                if not isinstance(argv[0], str) or not re.fullmatch(r"\{bin:[A-Za-z0-9._-]+\}", argv[0]):
                     problems.append(f"{where}.argv must start with a {{bin:NAME}} from the tools prefix")
+        for key in ("env", "copy"):
+            table = profile.get(key, {})
+            if not isinstance(table, dict) or any(not isinstance(k, str) or not isinstance(v, str)
+                                                  for k, v in table.items()):
+                problems.append(f"{where}.{key} must map text to text")
+                continue
+            for name, value in table.items():
+                problems.extend(_template_problems(f"{where}.{key}", value))
+                if key == "env" and (not _ENV_NAME.match(name) or name in FORBIDDEN_ENV
+                                     or name.startswith(("LD_", "DYLD_"))):
+                    problems.append(f"{where}.env may not set {name}")
+                if key == "copy":
+                    problems.extend(_template_problems(f"{where}.copy", name))
+                    if not name.startswith(("{home}/", "{out}/")) or ".." in name:
+                        problems.append(f"{where}.copy may only write under {{home}} or {{out}}")
         if layer in ("network", "application") and isinstance(requests, dict) \
                 and requests.get("mode") == "none":
             problems.append(f"{where}: a profile that contacts a target must declare its requests")
+        if profile.get("any_path") and (layer != "application" or "url" in (kinds or [])):
+            problems.append(f"{where}: any_path is for application profiles that take hosts, not URLs")
+        own = profile.get("own_settings", [])
+        if not isinstance(own, list) or (layer != "code" and own) or any(
+                not isinstance(item, str) or not re.fullmatch(r"(\*\*/)?[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*", item)
+                or ".." in item.split("/") for item in own):
+            problems.append(f"{where}.own_settings must list plain paths, or **/name, in a code profile")
+        for key in ("excludes", "per_address", "any_path"):
+            if not isinstance(profile.get(key, False), bool):
+                problems.append(f"{where}.{key} must be true or false")
+        port = profile.get("default_port")
+        if port is not None and (isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535):
+            problems.append(f"{where}.default_port must be a port number")
+        codes = profile.get("ok_exit_codes", [0])
+        if not isinstance(codes, list) or not codes or any(
+                isinstance(code, bool) or not isinstance(code, int) for code in codes):
+            problems.append(f"{where}.ok_exit_codes must be a list of whole numbers")
+        for key in ("external_services", "coverage_domains"):
+            if not isinstance(profile.get(key, []), list) or any(
+                    not isinstance(item, str) or not item for item in profile.get(key, [])):
+                problems.append(f"{where}.{key} must be a list of text")
     return problems
 
 
@@ -306,6 +457,7 @@ def _tool(raw):
         id=raw["id"], name=raw["name"], purpose=raw["purpose"], homepage=raw["homepage"],
         licence=raw["licence"], status=raw["status"], runs_in=raw["runs_in"], install=raw["install"],
         network=raw["network"], detector=raw.get("detector"), requires=tuple(raw.get("requires", ())),
+        system=tuple((item["command"], item["package"]) for item in raw.get("system", ())),
         added=raw.get("added", ""), reviewed=raw.get("reviewed", ""), notes=raw.get("notes", ""))
 
 
@@ -316,19 +468,28 @@ def _profile(raw):
         requests=raw["requests"], timeout_seconds=raw["timeout_seconds"],
         argv=tuple(raw.get("argv") or ()), builtin=raw.get("builtin"), parser=raw.get("parser"),
         external_services=tuple(raw.get("external_services", ())), excludes=bool(raw.get("excludes", False)),
-        per_address=bool(raw.get("per_address", False)), default_port=raw.get("default_port"),
-        coverage_domains=tuple(raw.get("coverage_domains", ())),
-        ok_exit_codes=tuple(raw.get("ok_exit_codes", (0,))), outputs=tuple(raw.get("outputs", ())))
+        per_address=bool(raw.get("per_address", False)), any_path=bool(raw.get("any_path", False)),
+        default_port=raw.get("default_port"), coverage_domains=tuple(raw.get("coverage_domains", ())),
+        ok_exit_codes=tuple(raw.get("ok_exit_codes", (0,))), env=dict(raw.get("env", {})),
+        copy=dict(raw.get("copy", {})), options=dict(raw.get("options", {})),
+        own_settings=tuple(raw.get("own_settings", ())), notes=raw.get("notes", ""))
 
 
-def load(path=None):
-    """Read and check the registry. Raises RegistryError listing what is wrong."""
-    path = Path(path) if path else DEFAULT_PATH
-    raw = jsonio.read_json(path)
+def parse(raw, path=None):
+    """Check a parsed registry and build it. Raises RegistryError listing what is wrong."""
     problems = problems_in(raw)
+    if not problems:
+        from . import gate                      # imported here: the gate reads this module's helpers
+        problems = gate.problems(raw)
     if problems:
-        raise RegistryError(f"{path}: " + "; ".join(problems))
+        raise RegistryError((f"{path}: " if path else "") + "; ".join(problems))
     return Registry(
         tools={item["id"]: _tool(item) for item in raw["tools"]},
         profiles={item["id"]: _profile(item) for item in raw["profiles"]},
         path=path)
+
+
+def load(path=None):
+    """Read and check the registry file. Raises RegistryError listing what is wrong."""
+    path = Path(path) if path else DEFAULT_PATH
+    return parse(jsonio.read_json(path), path)
