@@ -561,23 +561,76 @@ def check_gitleaks(record, kit):
 
 # -- OSV-Scanner -------------------------------------------------------------
 
+# An advisory that exists only here. The stand-in for api.osv.dev names it for every package it is asked about.
+_OSV_ADVISORY = {
+    "id": "ASEC-FIXTURE-0001", "modified": "2026-01-01T00:00:00Z", "published": "2026-01-01T00:00:00Z",
+    "summary": "A fixture advisory", "details": "Not a real advisory: it exists only in asec's detector check.",
+    "affected": [{"package": {"name": "asec-detector-fixture-package", "ecosystem": "PyPI"},
+                  "versions": ["1.0.0"]}],
+    "severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],
+}
+
+
+def _osv_answer(_method, path, body):
+    """What the stand-in for api.osv.dev says."""
+    if path.endswith("/querybatch") and isinstance(body, dict):
+        named = {"id": _OSV_ADVISORY["id"], "modified": _OSV_ADVISORY["modified"]}
+        return {"results": [{"vulns": [named]} for _ in body.get("queries") or []]}
+    if path == "/v1/vulns/" + _OSV_ADVISORY["id"]:
+        return _OSV_ADVISORY
+    if "determineversion" in path:
+        return {"matches": []}                    # no file is recognized
+    return {}
+
+
+@contextlib.contextmanager
+def _proxy_only(proxy, authority):
+    """For the block, this process has one proxy, `proxy`, and trusts the authority in the file `authority`.
+
+    The runner hands these settings to a tool that is allowed to ask an outside
+    service, so such a tool can reach the stand-in and nothing else.
+    """
+    before = {name: os.environ.get(name) for name in runner.PROXY_VARIABLES}
+    for name in runner.PROXY_VARIABLES:
+        os.environ.pop(name, None)
+    os.environ.update(HTTPS_PROXY=proxy, https_proxy=proxy, HTTP_PROXY=proxy, http_proxy=proxy,
+                      SSL_CERT_FILE=authority)
+    try:
+        yield
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+
+
 def check_osv_scanner(record, kit):
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
-        old, unknown, none, linked, cut, cut_clean, ignored = fixtures = [root / name for name in (
-            "old", "unknown", "none", "linked", "cut", "cut-clean", "ignored")]
+        old, unknown, none, linked, cut, cut_clean, ignored, described = fixtures = [root / name for name in (
+            "old", "unknown", "none", "linked", "cut", "cut-clean", "ignored", "described")]
         for directory in fixtures:
             directory.mkdir()
+        # A project with a lockfile, and a C file where a copied library would be.
+        (described / "libs" / "copied").mkdir(parents=True)
+        (described / "libs" / "copied" / "private_name.c").write_text("int fixture(void) { return 1; }\n",
+                                                                      encoding="utf-8")
+        (described / "requirements.txt").write_text("asec-detector-fixture-package==1.0.0\n", encoding="utf-8")
         # A project whose .gitignore names the one lockfile that lists a vulnerable package.
         for name, line in (("kept", "asec-detector-fixture-package==1.0.0\n"), ("hidden", "jinja2==2.4.1\n")):
             (ignored / name).mkdir()
             (ignored / name / "requirements.txt").write_text(line, encoding="utf-8")
         (ignored / ".gitignore").write_text("hidden/\n", encoding="utf-8")
 
-        def quiet_without(result, option, values=0):
-            """Whether OSV-Scanner reports no vulnerability when the same command lacks `option`."""
+        def again(result, *dropped):
+            """Run the same command without some options, each given as (option, how many values follow).
+
+            Returns OSV-Scanner's report, or None when it wrote none.
+            """
             argv = list(result.record["invocations"][0]["argv"])
-            del argv[argv.index(option):argv.index(option) + 1 + values]
+            for option, values in dropped:
+                del argv[argv.index(option):argv.index(option) + 1 + values]
             argv[argv.index("--output-file") + 1] = str(root / "control.json")
             if "--config" in argv:
                 # The blank settings file of the run went with its throwaway directory.
@@ -591,10 +644,17 @@ def check_osv_scanner(record, kit):
                                **{name: os.environ[name] for name in runner.PROXY_VARIABLES
                                   if os.environ.get(name)}})
             try:
-                report = json.loads((root / "control.json").read_text(encoding="utf-8"))
+                return json.loads((root / "control.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+
+        def quiet_without(result, option, values=0):
+            """Whether OSV-Scanner reports no vulnerability when the same command lacks `option`."""
+            report = again(result, (option, values))
+            try:
                 return not any(package.get("vulnerabilities") for item in report.get("results") or []
                                for package in item.get("packages") or [])
-            except (OSError, ValueError, AttributeError):
+            except AttributeError:
                 return False
         (old / "requirements.txt").write_text("jinja2==2.4.1\n", encoding="utf-8")
         (unknown / "requirements.txt").write_text("asec-detector-fixture-package==1.0.0\n", encoding="utf-8")
@@ -606,6 +666,44 @@ def check_osv_scanner(record, kit):
             (directory / "package-lock.json").write_text('{"name": "fixture", "lockfileVersion": 3, "packages": {',
                                                          encoding="utf-8")
         with _kit(kit, paths=fixtures, services=["api.osv.dev"]) as lab:
+            # What leaves this machine. A stand-in answers in place of api.osv.dev and records each
+            # request, so this part sends nothing anywhere and needs no network.
+            (root / "certificates").mkdir()
+            made = lab_module.certificates(root / "certificates", "api.osv.dev")
+            with lab_module.OutsideService(made["signed"], _osv_answer) as service, \
+                    _proxy_only(service.proxy, made["authority"]):
+                result = lab.run("dependencies", str(described))
+                hosts, asked = sorted(set(service.hosts)), list(service.requests)
+                service.clear()
+                if result.record:
+                    # The control: the same command with OSV-Scanner's own choice of readers.
+                    again(result, ("--x-no-default-plugins", 0), ("--x-plugins", 1), ("--x-plugins", 1))
+                control = list(service.requests)
+            if record.ran("dependency scan completes against a stand-in for api.osv.dev", result):
+                record.add("the dependency scan asks api.osv.dev and no other service",
+                           hosts == ["api.osv.dev:443"], str(hosts))
+                advisory = ("GET", "/v1/vulns/" + _OSV_ADVISORY["id"], None)
+                questions = [item for item in asked if item != advisory]
+                queries = [query for _, _, body in questions if isinstance(body, dict)
+                           for query in body.get("queries") or []]
+                plain = bool(queries) and all(
+                    method == "POST" and path == "/v1/querybatch" and isinstance(body, dict)
+                    and set(body) == {"queries"} for method, path, body in questions) and all(
+                    isinstance(query, dict) and set(query) == {"package", "version"}
+                    and isinstance(query["package"], dict) and set(query["package"]) == {"name", "ecosystem"}
+                    for query in queries)
+                shown = "; ".join(f"{method} {path} {str(body)[:300]}" for method, path, body in asked)
+                record.add("the dependency scan sends package names, versions and ecosystems, and nothing else",
+                           plain, shown or "no request was recorded")
+                record.add("it then asks for the advisory it was told of, by its id", advisory in asked, shown)
+                found = [(item["rule"], item["severity"]) for item in lab.findings(result)]
+                record.add("an advisory that the service names becomes a finding with its severity",
+                           found == [("vulnerable-dependency:" + _OSV_ADVISORY["id"], "critical")], str(found))
+                record.add("left to its own choice of readers, OSV-Scanner does describe the fixture's C file "
+                           "to api.osv.dev",
+                           any("determineversion" in path and "private_name.c" in str(body)
+                               for _, path, body in control),
+                           "the fixture no longer shows the danger, so the check before proves nothing")
             result = lab.run("dependencies", str(old))
             if result.status != "completed":
                 stderr = lab.evidence(result) / "stderr-1.txt" if result.record else None

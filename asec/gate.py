@@ -60,9 +60,10 @@ DENIED = {
         "prefix": ("--proxy", "--file", "--mx"),
         "why": "it contacts outside services, uses a proxy, or takes targets of its own",
     },
-    "osv-scanner": {"exact": {"--experimental-call-analysis", "--call-analysis", "fix"},
-                    "prefix": ("--call-analysis",),
-                    "why": "it builds and runs the code it scans, or rewrites its files"},
+    "osv-scanner": {"exact": {"--experimental-call-analysis", "--call-analysis", "fix", "--licenses",
+                              "--experimental-licenses"},
+                    "prefix": ("--call-analysis", "--licenses", "--experimental-licenses"),
+                    "why": "it builds and runs the code it scans, rewrites its files, or asks a second service"},
     "gitleaks": {"exact": {"--follow-symlinks", "-c", "--config", "-b", "--baseline-path", "-i",
                            "--gitleaks-ignore-path"},
                  "prefix": ("--follow-symlinks", "--config", "--baseline-path", "--gitleaks-ignore-path"),
@@ -96,6 +97,7 @@ REQUIRED = {
                  ("--ignore-gitleaks-allow", None, "a comment in the scanned files must not hide a secret")),
     "osv-scanner": (("--config", "{blank}", "the scanned project's own settings must not hide a package or "
                                             "a vulnerability"),
+                    ("--x-no-default-plugins", None, "only the readers a profile names may run"),
                     ("--no-ignore", None, "a .gitignore in the scanned project must not hide a lockfile"),
                     ("--no-resolve", None, "package registries must not be contacted"),
                     ("--no-call-analysis=all", None, "the scanned project must not be built or analysed with "
@@ -106,6 +108,12 @@ REQUIRED = {
                    ("-shellcheck=", None, "no other program may be run on the scripts in a workflow"),
                    ("-pyflakes=", None, "no other program may be run on the scripts in a workflow")),
 }
+# What OSV-Scanner may read: lockfiles and bills of materials. Its other readers send more than package
+# names to api.osv.dev: one describes C and C++ files by path and hash, one looks up the commits of
+# repositories it finds.
+OSV_PLUGINS = ("lockfile", "sbom")
+_OSV_PLUGIN_OPTIONS = ("--x-plugins", "--experimental-plugins", "--x-disable-plugins",
+                       "--experimental-disable-plugins", "--experimental-no-default-plugins")
 # Gitleaks takes its rules from here before it looks for a .gitleaks.toml in what it scans.
 GITLEAKS_ENVIRONMENT = {"GITLEAKS_CONFIG_TOML": "[extend]\nuseDefault = true\n"}
 NUCLEI_EXCLUDED_TAGS = ("dos", "fuzz", "intrusive", "bruteforce")
@@ -292,6 +300,15 @@ def _profile_problems(profile, tools):
                             f"none is left out; a history profile passes {chosen} and no other --log-opts")
     if tool["id"] == "osv-scanner" and "api.osv.dev" not in profile.get("external_services", []):
         problems.append(f"{where}: OSV-Scanner sends package names to api.osv.dev; declare it")
+    if tool["id"] == "osv-scanner":
+        named = sorted(argv[index + 1] for index, argument in enumerate(argv[:-1]) if argument == "--x-plugins")
+        other = [argument for argument in argv
+                 if argument.split("=")[0] in _OSV_PLUGIN_OPTIONS and argument != "--x-plugins"]
+        if named != sorted(OSV_PLUGINS) or other:
+            problems.append(f"{where}: OSV-Scanner must be given "
+                            + " and ".join(f"--x-plugins {name}" for name in OSV_PLUGINS)
+                            + " and no other choice of plugins: its other readers send file names, hashes "
+                              "and commit ids to api.osv.dev")
     if tool["id"] == "zizmor" and "--offline" not in argv and not profile.get("external_services"):
         problems.append(f"{where}: zizmor must run with --offline, or declare the service it contacts")
     if tool["id"] == "zizmor" and names & {"path", "repository"}:

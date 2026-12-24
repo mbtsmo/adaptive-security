@@ -67,6 +67,16 @@ local fixture, not from its marketing. Write the answers in the pull request.
    the profile runs. The `network` line in the registry states what was
    observed and when. `asec` does not confine a tool's network access, so
    this review is the control.
+
+   A trace of connections shows where a tool connects, not what it says
+   there. For a service the tool must reach, record the requests as well:
+   `asec.lab.OutsideService` stands in for the service, answers in its place
+   and keeps every request. State exactly what is sent in the `network`
+   line, because that sentence is what an owner approves, and have the
+   detector check repeat the recording. OSV-Scanner's documentation speaks of
+   package names; left to its defaults, the pinned version also sent the
+   paths and hashes of C and C++ files in directories such as `libs/`. Only
+   the recording showed it.
 6. **What it does to the target.** Measure the requests it sends to a local
    fixture: how many, which methods, at what peak rate. Class it:
 

@@ -4,9 +4,12 @@ Everything here listens on 127.0.0.1 on a port the system picks, and uses names
 under .test, which never resolve on the internet. Nothing is sent anywhere else.
 """
 
+import contextlib
 import datetime as dt
+import gzip
 import http.server
 import ipaddress
+import json
 import os
 import shutil
 import socket
@@ -187,6 +190,131 @@ def certificates(directory, name):
     return {"self_signed": (str(directory / "self.pem"), str(directory / "self.key")),
             "signed": (str(directory / "signed.pem"), str(directory / "signed.key")),
             "authority": str(directory / "authority.pem")}
+
+
+# -- an outside service ------------------------------------------------------
+
+class OutsideService:
+    """Stands in for a service on the internet that a tool is allowed to ask.
+
+    The tool is given this as its HTTPS proxy, and the throwaway authority that
+    signed `certificate` as the only authority it trusts. Whatever host the tool
+    asks to be connected to, the answer comes from here, so nothing leaves this
+    machine; `hosts` records each one. Requests are then read over TLS, kept in
+    `requests` as (method, path, body), and answered with what
+    `answer(method, path, body)` returns, as JSON. A body that is JSON is kept as
+    the object it describes.
+
+    A tool that asks for a host the certificate is not for gives up at the
+    handshake: the host is recorded, and no request is.
+    """
+
+    MAX_BODY = 32 * 1024 * 1024
+
+    def __init__(self, certificate, answer):
+        self.certificate, self.answer = certificate, answer
+        self.hosts, self.requests = [], []
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self._context.load_cert_chain(*self.certificate)
+        self._listener = socket.socket()
+        self._listener.bind((LOOPBACK, 0))
+        self._listener.listen(16)
+        self.port = self._listener.getsockname()[1]
+        self.proxy = f"http://{LOOPBACK}:{self.port}"
+        threading.Thread(target=self._accept, daemon=True).start()
+        return self
+
+    def __exit__(self, *_):
+        self._listener.close()
+
+    def clear(self):
+        """Forget what was recorded so far."""
+        with self._lock:
+            self.hosts.clear()
+            self.requests.clear()
+
+    def _accept(self):
+        while True:
+            try:
+                connection, _ = self._listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._serve, args=(connection,), daemon=True).start()
+
+    @staticmethod
+    def _head(stream):
+        """The lines before the blank line of a request, and what was read past them."""
+        data = b""
+        while b"\r\n\r\n" not in data:
+            more = stream.recv(65536)
+            if not more or len(data) > 256 * 1024:
+                return None, b""
+            data += more
+        head, _, rest = data.partition(b"\r\n\r\n")
+        return head.decode("latin-1").split("\r\n"), rest
+
+    def _body(self, stream, headers, rest):
+        if "chunked" in headers.get("transfer-encoding", "").lower():
+            body = b""
+            while True:
+                while b"\r\n" not in rest:
+                    rest += stream.recv(65536)
+                size, _, rest = rest.partition(b"\r\n")
+                size = int(size.split(b";")[0], 16)
+                while len(rest) < size + 2:
+                    rest += stream.recv(65536)
+                body, rest = body + rest[:size], rest[size + 2:]
+                if size == 0 or len(body) > self.MAX_BODY:
+                    break
+        else:
+            length = min(int(headers.get("content-length") or 0), self.MAX_BODY)
+            body = rest
+            while len(body) < length:
+                more = stream.recv(65536)
+                if not more:
+                    break
+                body += more
+        if headers.get("content-encoding", "").lower() == "gzip":
+            body = gzip.decompress(body)
+        return body
+
+    def _serve(self, connection):
+        connection.settimeout(30)
+        try:
+            lines, _ = self._head(connection)
+            if not lines or len(lines[0].split()) < 2:
+                return
+            with self._lock:
+                self.hosts.append(lines[0].split()[1].lower())      # for a plain request, its whole URL
+            if not lines[0].upper().startswith("CONNECT "):
+                return
+            connection.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            stream = self._context.wrap_socket(connection, server_side=True)
+            while True:
+                lines, rest = self._head(stream)
+                if not lines:
+                    return
+                method, path = lines[0].split(" ")[:2]
+                headers = {name.strip().lower(): value.strip()
+                           for name, _, value in (line.partition(":") for line in lines[1:])}
+                body = self._body(stream, headers, rest)
+                try:
+                    sent = json.loads(body) if body else None
+                except ValueError:
+                    sent = body
+                with self._lock:
+                    self.requests.append((method, path, sent))
+                raw = json.dumps(self.answer(method, path, sent)).encode("utf-8")
+                stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                               + str(len(raw)).encode("ascii") + b"\r\n\r\n" + raw)
+        except (OSError, ValueError):            # ssl.SSLError is an OSError: a refused handshake ends here
+            pass
+        finally:
+            with contextlib.suppress(OSError):
+                connection.close()
 
 
 # -- SSH ---------------------------------------------------------------------

@@ -130,6 +130,7 @@ class Gate(unittest.TestCase):
                 ("secrets", "--ignore-gitleaks-allow"), ("secrets-history", "--ignore-gitleaks-allow"),
                 ("workflows-audit", "--no-config"), ("workflows-audit", "--no-ignores"),
                 ("dependencies", "--config"), ("dependencies", "--no-ignore"),
+                ("dependencies", "--x-no-default-plugins"),
                 ("workflows-lint", "-config-file"),
                 # actionlint would otherwise run whatever shellcheck and pyflakes it finds on this machine.
                 ("workflows-lint", "-shellcheck="), ("workflows-lint", "-pyflakes=")):
@@ -138,6 +139,34 @@ class Gate(unittest.TestCase):
                     argv = profile_of(raw, p)["argv"]
                     argv.remove(a)
                 self.assertRefused(drop, "is required")
+
+    def test_the_dependency_scanner_runs_only_the_readers_that_send_package_names(self):
+        # Its other readers send file names, hashes and commit ids to the service it asks.
+        expected = "no other choice of plugins"
+
+        def argv_of(raw):
+            return profile_of(raw, "dependencies")["argv"]
+
+        def another_reader(raw):
+            argv = argv_of(raw)
+            argv[argv.index("sbom")] = "directory"
+
+        def one_reader_fewer(raw):
+            argv = argv_of(raw)
+            del argv[argv.index("sbom") - 1:argv.index("sbom") + 1]
+        for name, mutate in (
+                ("another reader in place of one", another_reader),
+                ("one reader fewer", one_reader_fewer),
+                ("a third reader", lambda raw: argv_of(raw).extend(["--x-plugins", "directory"])),
+                ("a third reader, written with =", lambda raw: argv_of(raw).append("--x-plugins=directory")),
+                ("the old spelling", lambda raw: argv_of(raw).extend(["--experimental-plugins", "directory"])),
+                ("a reader switched off", lambda raw: argv_of(raw).extend(["--x-disable-plugins", "sbom"])),
+                ("the old spelling of that", lambda raw: argv_of(raw).append("--experimental-disable-plugins=sbom"))):
+            with self.subTest(name):
+                self.assertRefused(mutate, expected)
+        for argument in ("--licenses", "--licenses=MIT", "--experimental-licenses"):
+            with self.subTest(argument):
+                self.assertRefused(lambda raw, a=argument: argv_of(raw).append(a), "is not allowed for osv-scanner")
 
     def test_a_scanner_may_not_be_given_settings_from_the_project_it_scans(self):
         def from_the_project(raw):
