@@ -96,6 +96,7 @@ REQUIRED = {
                  ("--ignore-gitleaks-allow", None, "a comment in the scanned files must not hide a secret")),
     "osv-scanner": (("--config", "{blank}", "the scanned project's own settings must not hide a package or "
                                             "a vulnerability"),
+                    ("--no-ignore", None, "a .gitignore in the scanned project must not hide a lockfile"),
                     ("--no-resolve", None, "package registries must not be contacted"),
                     ("--no-call-analysis=all", None, "the scanned project must not be built or analysed with "
                                                      "its own toolchain, and uncalled findings must not be hidden")),

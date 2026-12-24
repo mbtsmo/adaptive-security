@@ -129,7 +129,8 @@ class Gate(unittest.TestCase):
                 # Nothing in a scanned project may tell the scanner to stay quiet.
                 ("secrets", "--ignore-gitleaks-allow"), ("secrets-history", "--ignore-gitleaks-allow"),
                 ("workflows-audit", "--no-config"), ("workflows-audit", "--no-ignores"),
-                ("dependencies", "--config"), ("workflows-lint", "-config-file"),
+                ("dependencies", "--config"), ("dependencies", "--no-ignore"),
+                ("workflows-lint", "-config-file"),
                 # actionlint would otherwise run whatever shellcheck and pyflakes it finds on this machine.
                 ("workflows-lint", "-shellcheck="), ("workflows-lint", "-pyflakes=")):
             with self.subTest(profile=profile_id, argument=argument):

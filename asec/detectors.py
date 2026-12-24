@@ -320,6 +320,7 @@ def check_gitleaks(record, kit):
             """What the same Gitleaks command reports without some arguments and without asec's settings."""
             argv = [argument for argument in result.record["invocations"][0]["argv"] if argument not in without]
             argv[argv.index("--report-path") + 1] = str(root / "control.json")
+            (root / "control.json").unlink(missing_ok=True)        # never read an earlier control's report
             subprocess.run(argv, check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=120,
                            cwd=str(root), env={"PATH": runner.SAFE_PATH, "HOME": str(root)})
             try:
@@ -563,10 +564,38 @@ def check_gitleaks(record, kit):
 def check_osv_scanner(record, kit):
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
-        old, unknown, none, linked, cut, cut_clean = (root / name for name in (
-            "old", "unknown", "none", "linked", "cut", "cut-clean"))
-        for directory in (old, unknown, none, linked, cut, cut_clean):
+        old, unknown, none, linked, cut, cut_clean, ignored = fixtures = [root / name for name in (
+            "old", "unknown", "none", "linked", "cut", "cut-clean", "ignored")]
+        for directory in fixtures:
             directory.mkdir()
+        # A project whose .gitignore names the one lockfile that lists a vulnerable package.
+        for name, line in (("kept", "asec-detector-fixture-package==1.0.0\n"), ("hidden", "jinja2==2.4.1\n")):
+            (ignored / name).mkdir()
+            (ignored / name / "requirements.txt").write_text(line, encoding="utf-8")
+        (ignored / ".gitignore").write_text("hidden/\n", encoding="utf-8")
+
+        def quiet_without(result, option, values=0):
+            """Whether OSV-Scanner reports no vulnerability when the same command lacks `option`."""
+            argv = list(result.record["invocations"][0]["argv"])
+            del argv[argv.index(option):argv.index(option) + 1 + values]
+            argv[argv.index("--output-file") + 1] = str(root / "control.json")
+            if "--config" in argv:
+                # The blank settings file of the run went with its throwaway directory.
+                (root / "blank").write_bytes(b"")
+                argv[argv.index("--config") + 1] = str(root / "blank")
+            (root / "control.json").unlink(missing_ok=True)
+            (root / "tmp").mkdir(exist_ok=True)
+            subprocess.run(argv, check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=300,
+                           cwd=str(root), env={
+                               **runner._base_environment(root), "NO_COLOR": "1",
+                               **{name: os.environ[name] for name in runner.PROXY_VARIABLES
+                                  if os.environ.get(name)}})
+            try:
+                report = json.loads((root / "control.json").read_text(encoding="utf-8"))
+                return not any(package.get("vulnerabilities") for item in report.get("results") or []
+                               for package in item.get("packages") or [])
+            except (OSError, ValueError, AttributeError):
+                return False
         (old / "requirements.txt").write_text("jinja2==2.4.1\n", encoding="utf-8")
         (unknown / "requirements.txt").write_text("asec-detector-fixture-package==1.0.0\n", encoding="utf-8")
         os.symlink(old / "requirements.txt", linked / "requirements.txt")
@@ -576,7 +605,7 @@ def check_osv_scanner(record, kit):
         for directory in (cut, cut_clean):
             (directory / "package-lock.json").write_text('{"name": "fixture", "lockfileVersion": 3, "packages": {',
                                                          encoding="utf-8")
-        with _kit(kit, paths=[old, unknown, none, linked, cut, cut_clean], services=["api.osv.dev"]) as lab:
+        with _kit(kit, paths=fixtures, services=["api.osv.dev"]) as lab:
             result = lab.run("dependencies", str(old))
             if result.status != "completed":
                 stderr = lab.evidence(result) / "stderr-1.txt" if result.record else None
@@ -617,28 +646,22 @@ def check_osv_scanner(record, kit):
             result = lab.run("dependencies", str(old))
             if record.ran("dependency scan completes on a project with an osv-scanner.toml of its own", result):
                 # The control: the same command without the blank settings file it is given.
-                argv = list(result.record["invocations"][0]["argv"])
-                del argv[argv.index("--config"):argv.index("--config") + 2]
-                argv[argv.index("--output-file") + 1] = str(root / "control.json")
-                (root / "tmp").mkdir(exist_ok=True)
-                subprocess.run(argv, check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=300,
-                               cwd=str(root), env={
-                                   **runner._base_environment(root), "NO_COLOR": "1",
-                                   **{name: os.environ[name] for name in runner.PROXY_VARIABLES
-                                      if os.environ.get(name)}})
-                try:
-                    report = json.loads((root / "control.json").read_text(encoding="utf-8"))
-                    obeyed = not any(package.get("vulnerabilities") for item in report.get("results") or []
-                                     for package in item.get("packages") or [])
-                except (OSError, ValueError, AttributeError):
-                    obeyed = False
                 record.add("the fixture's osv-scanner.toml does hide the package from OSV-Scanner when it is "
-                           "obeyed", obeyed, "the fixture no longer shows the danger, so the next check proves "
-                                             "nothing")
+                           "obeyed", quiet_without(result, "--config", values=1),
+                           "the fixture no longer shows the danger, so the next check proves nothing")
                 rules = _rules(lab, result)
                 record.add("a project's own osv-scanner.toml does not hide a vulnerable package from the "
                            "dependency scan", any(rule.startswith("vulnerable-dependency:") for rule in rules),
                            str(rules))
+            # Nor can it take a lockfile out of the scan by naming it in .gitignore.
+            result = lab.run("dependencies", str(ignored))
+            if record.ran("dependency scan completes on a project whose .gitignore names a lockfile", result):
+                record.add("the fixture's .gitignore does hide the lockfile from OSV-Scanner when it is obeyed",
+                           quiet_without(result, "--no-ignore"),
+                           "the fixture no longer shows the danger, so the next check proves nothing")
+                places = [item["location"] for item in lab.findings(result)]
+                record.add("a lockfile that .gitignore names is scanned like any other",
+                           any(place.startswith("hidden/requirements.txt") for place in places), str(places))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 

@@ -286,7 +286,7 @@ Reads the lockfiles in a directory and asks the OSV database which packages have
 
 - Requests: none to the target.
 - Sends data to api.osv.dev. The engagement must list that service as approved.
-- Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned, and links are not followed. A lockfile it cannot read is left out: when the run completes it is named in a warning, and when nothing else was found the run fails instead. The project's own osv-scanner.toml files are not applied, so they cannot hide a package or a vulnerability.
+- Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. A .gitignore in the project is not consulted, so a lockfile that it names is scanned like any other. That includes a lockfile or a bill of materials which an installed package carries with it, in a virtual environment or a vendor directory: it is reported under its own path. OSV-Scanner itself passes over JavaScript lockfiles inside node_modules. Links are not followed. A lockfile it cannot read is left out: when the run completes it is named in a warning, and when nothing else was found the run fails instead. The project's own osv-scanner.toml files are not applied, so they cannot hide a package or a vulnerability.
 - Coverage domains: Dependencies and registries.
 
 ### `workflows-lint`: GitHub Actions workflow mistakes

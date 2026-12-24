@@ -89,8 +89,9 @@ local fixture, not from its marketing. Write the answers in the pull request.
 8. **Settings in the scanned project.** Whether anything inside the scanned
    directory can switch findings off: a settings file (`.gitleaks.toml`,
    `osv-scanner.toml`, `zizmor.yml`, `.github/actionlint.yaml`), a list of
-   exceptions (`.gitleaksignore`) or a comment beside the finding
-   (`gitleaks:allow`, `zizmor: ignore`). A project that is being assessed
+   exceptions (`.gitleaksignore`), a comment beside the finding
+   (`gitleaks:allow`, `zizmor: ignore`) or a `.gitignore` that the tool
+   takes as a list of files to pass over. A project that is being assessed
    does not get to decide what the assessment reports. Find the option that
    makes the tool disregard each one, require it in the gate, and prove in
    the detector check that a project which uses it is still reported.
