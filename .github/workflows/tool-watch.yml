@@ -86,6 +86,7 @@ jobs:
             exit 1
           fi
           base64 -d <<< "$REPORT" > "$RUNNER_TEMP/report.md"
+          # shellcheck disable=SC2016 # the backticks are Markdown, meant literally
           printf '\nRelease set: `%s`\n' "$FINGERPRINT" >> "$RUNNER_TEMP/report.md"
 
           # Issues with exactly this title that a bot opened, open or closed. A

@@ -33,6 +33,10 @@ is first. `asec --version` gives the toolkit's version.
 - **A path for adopting new tools** (TOOL-INTAKE.md), six candidates noted
   for review, and a weekly workflow that opens an issue when a pinned tool
   has a newer release. It changes no file.
+- **A workflow that proves the tools on a clean machine** (`tool-checks.yml`):
+  it installs every adopted tool at its pin as an ordinary user and runs the
+  detector checks, for each pull request that touches the toolkit and once a
+  week.
 - SECURITY.md, CONTRIBUTING.md, a pull-request template and this file.
 - Tests for all of the above, including tests that hold the guides to the
   program: every command a guide shows is one `asec` accepts.
@@ -49,7 +53,7 @@ is first. `asec --version` gives the toolkit's version.
   fit a new engagement's limits. RECORDS.md, PORTABILITY.md and
   RUNNER-ASSURANCE.md cover the toolkit.
 - The validation workflow runs once for each change, with a read-only token,
-  and checks the shell scripts.
+  on Python 3.11, 3.12, 3.13 and 3.14, and checks the shell scripts.
 
 ### Fixed
 

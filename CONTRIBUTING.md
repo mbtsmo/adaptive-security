@@ -32,8 +32,8 @@ Python 3.11 or newer is all the toolkit needs. There is nothing to install.
     ruff check .
 
 The first three are what the workflow `validate.yml` runs on every pull
-request. `ruff` is run by hand with the settings in `ruff.toml`. Run the
-tests on each Python you have from 3.11 up.
+request, on Python 3.11, 3.12, 3.13 and 3.14. `ruff` is run by hand with the
+settings in `ruff.toml`.
 
 The detector checks need the real tools, which are installed outside the
 repository:
@@ -43,7 +43,9 @@ repository:
 
 Run them after any change to `tools/registry.json`, `asec/gate.py`,
 `asec/runner.py`, `asec/parsers.py`, `asec/detectors.py` or `asec/lab.py`,
-and say in the pull request how many passed, failed and were blocked.
+and say in the pull request how many passed, failed and were blocked. The
+workflow `tool-checks.yml` does the same on a clean machine for a pull
+request that touches `asec/`, `tools/` or `scripts/asec`, and once a week.
 
 ## What a change needs
 
