@@ -37,6 +37,22 @@ def _read(path, *, required=True):
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _log(context, *, stdout=False):
+    """What the tool wrote while it ran: its error stream, and its output stream too when its report is a file."""
+    parts = []
+    for item in context.invocations:
+        parts.append(_read(context.out / f"stderr-{item['n']}.txt", required=False) or "")
+        if stdout and item.get("stdout"):
+            parts.append(_read(item["stdout"], required=False) or "")
+    return "\n".join(parts)
+
+
+def _named(names, limit=3):
+    """`a, b, c and 4 more`: a list of names short enough for a warning."""
+    names = sorted(set(names))
+    return ", ".join(names[:limit]) + (f" and {len(names) - limit} more" if len(names) > limit else "")
+
+
 def _json(path, *, required=True):
     text = _read(path, required=required)
     if text is None:
@@ -237,10 +253,42 @@ def ssh_audit(context):
 
 # -- Gitleaks ----------------------------------------------------------------
 
+_GITLEAKS_COMMITS = re.compile(r"\b(\d+) commits scanned\.")
+_GITLEAKS_BYTES = re.compile(r"\bscanned ~(\d+) bytes\b")
+_GITLEAKS_TOO_LARGE = re.compile(r"\bWRN skipping file: too large\b.*?\bpath=(.+?)\s*$", re.MULTILINE)
+_GITLEAKS_COMPLAINT = re.compile(r"^\S+ (?:WRN|ERR) (.+?)\s*$", re.MULTILINE)
+# Said on every scan that finds something, so it is not news.
+_GITLEAKS_ROUTINE = ("skipping file: too large", "leaks found:")
+
+
 def gitleaks(context):
     data = _json(context.out / "gitleaks.json")
     if not isinstance(data, list):
         raise ParseError("gitleaks.json is not a Gitleaks report")
+    # An empty report does not say that anything was read. The proof is taken from the tool's log:
+    # commits for a history scan, bytes for a scan of files. If a later version words its log
+    # differently, a clean scan comes out as "not applicable" rather than as a false all-clear,
+    # and the detector check fails.
+    log = _log(context)
+    history = any("git" in (item.get("argv") or [])[1:2] for item in context.invocations)
+    read = sum(int(count) for count in (_GITLEAKS_COMMITS if history else _GITLEAKS_BYTES).findall(log))
+    # What the tool left out or complained about is in its log only: the report does not mention it.
+    warnings = []
+    large = {_inside(context, path.strip('"')) for path in _GITLEAKS_TOO_LARGE.findall(log)}
+    if large:
+        warnings.append(f"Gitleaks skipped {len(large)} file{'' if len(large) == 1 else 's'} larger than its "
+                        f"size limit, so {'it was' if len(large) == 1 else 'they were'} not searched: "
+                        f"{_named(large)}")
+    complaints = [text for text in _GITLEAKS_COMPLAINT.findall(log) if not text.startswith(_GITLEAKS_ROUTINE)]
+    if complaints:
+        more = f" (and {len(complaints) - 3} more lines in its log)" if len(complaints) > 3 else ""
+        warnings.append("Gitleaks reported a problem, so the search may be partial: "
+                        + "; ".join(complaints[:3]) + more)
+    if not read and not data:
+        why = "; " + warnings[0] if warnings else ""
+        raise NothingToCheck(("Gitleaks did not report scanning any commit, so no history was searched"
+                              if history else
+                              "Gitleaks did not report reading anything, so nothing was searched") + why)
     findings = []
     for item in data:
         if not isinstance(item, dict):
@@ -261,7 +309,7 @@ def gitleaks(context):
                        "commit": commit or None, "date": _text(item.get("Date")) or None,
                        "entropy": item.get("Entropy") if isinstance(item.get("Entropy"), (int, float)) else None},
         })
-    return findings, []
+    return findings, warnings
 
 
 # -- OSV-Scanner -------------------------------------------------------------
@@ -281,6 +329,7 @@ def _cvss_severity(score):
 
 
 _OSV_SCANNED = re.compile(r"^Scanned .+ file and found (\d+) packages?\s*$", re.MULTILINE)
+_OSV_UNREADABLE = re.compile(r"^Error running \S+ extractor: (.+?)(?:: could not extract\b.*)?\s*$", re.MULTILINE)
 
 
 def osv_scanner(context):
@@ -322,12 +371,18 @@ def osv_scanner(context):
     # A clean report says nothing about what was read, so the proof that packages were checked is
     # taken from the tool's log. If a later version words it differently, a clean scan comes out as
     # "not applicable" rather than as a false all-clear, and the detector check fails.
-    log = "".join(_read(context.out / f"stderr-{item['n']}.txt", required=False) or ""
-                  for item in context.invocations)
+    log = _log(context, stdout=True)
     packages = sum(int(count) for count in _OSV_SCANNED.findall(log))
+    # A lockfile it cannot read is left out with a line in the log and nothing in the report.
+    # It names the file from the top of the file system, without the leading slash.
+    unreadable = {_inside(context, "/" + path.lstrip("/")) for path in _OSV_UNREADABLE.findall(log)}
+    if unreadable:
+        warnings.append(f"OSV-Scanner could not read {len(unreadable)} "
+                        f"file{'' if len(unreadable) == 1 else 's'}, so the packages listed there were not "
+                        f"checked: {_named(unreadable)}")
     if not packages and not findings:
         raise NothingToCheck("OSV-Scanner did not report reading any lockfile or manifest, so no package "
-                             "was checked")
+                             "was checked" + ("; " + warnings[-1] if unreadable else ""))
     return findings, warnings
 
 
@@ -365,6 +420,7 @@ def actionlint(context):
 
 _ZIZMOR_SEVERITY = {"high": "high", "medium": "medium", "low": "low", "informational": "info",
                     "unknown": "low"}
+_ZIZMOR_AUDITED = re.compile(r"^.*\bINFO\b.*\bcompleted (.+?)\s*$", re.MULTILINE)
 
 
 def zizmor(context):
@@ -403,7 +459,26 @@ def zizmor(context):
                 "detail": {"audit": ident, "confidence": _text(determinations.get("confidence")) or None},
                 "references": [_text(item.get("url"))],
             })
-    return findings, []
+    # zizmor passes over a file it cannot read as what its name says it is, with a line in its log
+    # and nothing in its report. It also logs each file it finished, so the files the runner handed
+    # it are checked off against that list. If a later version words its log differently, every
+    # file comes out as unconfirmed rather than as audited, and the detector check fails.
+    given = {os.path.normpath(argument) for invocation in context.invocations
+             for argument in (invocation.get("argv") or [])[1:]
+             if os.path.isabs(argument) and _inside(context, argument) != argument}
+    audited = {os.path.normpath(path) for path in _ZIZMOR_AUDITED.findall(_log(context))}
+    missed = {_inside(context, path) for path in given - audited}
+    warnings = []
+    if given and not given & audited:
+        if not findings:
+            raise NothingToCheck("zizmor did not report auditing any of the files it was given, so nothing "
+                                 "was checked")
+        warnings.append("zizmor did not say which files it audited, so it is not confirmed that it read all "
+                        f"{len(given)} it was given")
+    elif missed:
+        warnings.append(f"zizmor could not read {len(missed)} of the {len(given)} files it was given, so "
+                        f"{'it was' if len(missed) == 1 else 'they were'} not audited: {_named(missed)}")
+    return findings, warnings
 
 
 def merge(findings):

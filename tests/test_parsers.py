@@ -29,11 +29,13 @@ class Reports(unittest.TestCase):
         return types.SimpleNamespace(out=self.out, target=target, profile=None,
                                      invocations=invocations if invocations is not None else [self.invocation()])
 
-    def invocation(self, number=1, address="198.51.100.20", port=443, stdout="", stderr="", exit_code=0):
+    def invocation(self, number=1, address="198.51.100.20", port=443, stdout="", stderr="", exit_code=0,
+                   argv=()):
         path = self.out / f"stdout-{number}.txt"
         path.write_text(stdout, encoding="utf-8")
         (self.out / f"stderr-{number}.txt").write_text(stderr, encoding="utf-8")
-        return {"n": number, "address": address, "port": port, "stdout": path, "exit_code": exit_code}
+        return {"n": number, "address": address, "port": port, "stdout": path, "exit_code": exit_code,
+                "argv": list(argv)}
 
     def write(self, name, data):
         (self.out / name).write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
@@ -159,6 +161,70 @@ class Gitleaks(Reports):
         with self.assertRaises(ParseError):
             parsers.parse("gitleaks", self.context(path=self.code))
 
+    def scan(self, mode, log):
+        """A clean report from a scan of files ("dir") or of history ("git") that logged `log`."""
+        self.write("gitleaks.json", [])
+        return self.context(path=self.code, invocations=[
+            self.invocation(stderr=log, argv=["/opt/tools/bin/gitleaks", mode, "--redact"])])
+
+    def test_a_clean_report_counts_only_when_the_log_shows_something_was_read(self):
+        files = "4:15AM INF scanned ~15 bytes (15 bytes) in 2.3ms\n4:15AM INF no leaks found\n"
+        self.assertEqual(parsers.parse("gitleaks", self.scan("dir", files)), ([], []))
+        history = "4:28AM INF 2 commits scanned.\n4:28AM INF scanned ~29 bytes (29 bytes) in 125ms\n"
+        self.assertEqual(parsers.parse("gitleaks", self.scan("git", history)), ([], []))
+
+    def test_a_scan_that_read_nothing_is_not_a_clean_result(self):
+        empty = "4:33AM INF scanned ~0 bytes (0) in 2.12ms\n4:33AM INF no leaks found\n"
+        with self.assertRaisesRegex(NothingToCheck, "nothing was searched"):
+            parsers.parse("gitleaks", self.scan("dir", empty))
+        # What Gitleaks 8.30.1 logs when the directory it is given is not a repository.
+        no_repository = ("4:26AM ERR [git] fatal: not a git repository (or any of the parent directories): .git\n"
+                         "4:26AM INF 0 commits scanned.\n4:26AM INF scanned ~0 bytes (0) in 29.5ms\n"
+                         "4:26AM INF no leaks found\n")
+        with self.assertRaisesRegex(NothingToCheck, "no history was searched"):
+            parsers.parse("gitleaks", self.scan("git", no_repository))
+
+    def test_a_history_scan_is_not_vouched_for_by_bytes_alone(self):
+        # Bytes were read, but no commit count is in the log: a history scan cannot be called complete.
+        with self.assertRaises(NothingToCheck):
+            parsers.parse("gitleaks", self.scan("git", "4:28AM INF scanned ~29 bytes (29 bytes) in 125ms\n"))
+
+    def test_a_log_worded_differently_is_never_read_as_a_clean_result(self):
+        for mode in ("dir", "git"):
+            with self.subTest(mode=mode), self.assertRaises(NothingToCheck):
+                parsers.parse("gitleaks", self.scan(mode, "done: everything looks fine\n"))
+
+    def test_a_file_too_large_to_search_is_named_in_a_warning(self):
+        # What Gitleaks 8.30.1 logs; the report itself does not mention the file.
+        log = (f"4:47AM WRN skipping file: too large max_size=25MB, size=28MB path={self.code}/db/dump.sql\n"
+               f'4:47AM WRN skipping file: too large max_size=25MB, size=31MB path="{self.code}/db/old dump.sql"\n'
+               "4:47AM INF scanned ~6 bytes (6 bytes) in 2.58ms\n4:47AM INF no leaks found\n")
+        findings, warnings = parsers.parse("gitleaks", self.scan("dir", log))
+        self.assertEqual(findings, [])
+        self.assertEqual(warnings, ["Gitleaks skipped 2 files larger than its size limit, so they were not "
+                                    "searched: db/dump.sql, db/old dump.sql"])
+
+    def test_a_directory_that_holds_only_such_a_file_is_not_called_clean(self):
+        log = (f"4:47AM WRN skipping file: too large max_size=25MB, size=28MB path={self.code}/dump.sql\n"
+               "4:47AM INF scanned ~0 bytes (0) in 2.58ms\n4:47AM INF no leaks found\n")
+        with self.assertRaisesRegex(NothingToCheck, "nothing was searched; Gitleaks skipped 1 file larger"):
+            parsers.parse("gitleaks", self.scan("dir", log))
+
+    def test_what_gitleaks_complains_about_becomes_a_warning(self):
+        log = ("4:26AM ERR [git] fatal: bad object refs/heads/main\n4:26AM WRN partial scan completed in 2s\n"
+               "4:26AM WRN leaks found: 1\n4:28AM INF 2 commits scanned.\n")
+        context = self.scan("git", log)
+        self.write("gitleaks.json", [{"RuleID": "github-pat", "File": "a.py", "StartLine": 1, "Commit": "ab" * 20}])
+        findings, warnings = parsers.parse("gitleaks", context)
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(warnings, ["Gitleaks reported a problem, so the search may be partial: [git] fatal: bad "
+                                    "object refs/heads/main; partial scan completed in 2s"])
+
+    def test_findings_are_kept_even_when_the_log_says_nothing(self):
+        context = self.scan("git", "")
+        self.write("gitleaks.json", [{"RuleID": "github-pat", "File": "a.py", "StartLine": 1, "Commit": "ab" * 20}])
+        self.assertEqual(len(parsers.parse("gitleaks", context)[0]), 1)
+
 
 class OsvScanner(Reports):
     def report(self):
@@ -190,6 +256,31 @@ class OsvScanner(Reports):
         for log in ("Scanning dir x\nNo package sources found\n", "", "Scanned 0 things\n"):
             with self.subTest(log=log), self.assertRaises(NothingToCheck):
                 parsers.parse("osv-scanner", self.context(path=self.code, invocations=[self.invocation(stderr=log)]))
+
+    def test_a_lockfile_it_could_not_read_is_named_in_a_warning(self):
+        # What OSV-Scanner 2.x logs: the path is given from the top of the file system, without the slash.
+        self.write("osv.json", {"results": []})
+        log = (f"Scanned {self.code}/a/requirements.txt file and found 1 package\n"
+               f"Error running javascript/packagelockjson extractor: {str(self.code).lstrip('/')}/b/package-lock.json"
+               ": could not extract: unexpected end of JSON input\n")
+        findings, warnings = parsers.parse("osv-scanner", self.context(
+            path=self.code, invocations=[self.invocation(stderr=log)]))
+        self.assertEqual(findings, [])
+        self.assertEqual(warnings, ["OSV-Scanner could not read 1 file, so the packages listed there were not "
+                                    "checked: b/package-lock.json"])
+
+    def test_a_directory_whose_only_lockfile_is_unreadable_is_not_called_clean(self):
+        self.write("osv.json", {"results": []})
+        log = (f"Error running javascript/packagelockjson extractor: {str(self.code).lstrip('/')}/package-lock.json"
+               ": could not extract: unexpected end of JSON input\n")
+        with self.assertRaisesRegex(NothingToCheck, "no package was checked; OSV-Scanner could not read 1 file"):
+            parsers.parse("osv-scanner", self.context(path=self.code, invocations=[self.invocation(stderr=log)]))
+
+    def test_the_log_is_read_from_either_stream(self):
+        self.write("osv.json", {"results": []})
+        log = f"Scanned {self.code}/a/requirements.txt file and found 3 packages\n"
+        self.assertEqual(parsers.parse("osv-scanner", self.context(
+            path=self.code, invocations=[self.invocation(stdout=log)])), ([], []))
 
     def test_scores_map_to_severities(self):
         self.assertEqual([parsers._cvss_severity(score) for score in ("9.8", 9, "7.0", 6.9, "4", "0.1", "0", "", None,
@@ -225,6 +316,36 @@ class WorkflowTools(Reports):
         self.assertEqual([(item["rule"], item["severity"], item["location"]) for item in findings],
                          [("zizmor:template-injection", "high", ".github/workflows/ci.yml:7"),
                           ("zizmor:odd", "low", "workflow")])
+
+    def audit(self, *, given, audited, report=()):
+        """A zizmor run that was handed `given` and logged that it finished `audited`."""
+        paths = [f"{self.code}/{name}" for name in given]
+        log = " INFO zizmor: \U0001f308 zizmor v1.33.1\n" + "".join(
+            f" INFO audit: zizmor: \U0001f308 completed {self.code}/{name}\n" for name in audited)
+        return self.context(path=self.code, invocations=[self.invocation(
+            stdout=json.dumps(list(report)), stderr=log,
+            argv=["/opt/tools/bin/zizmor", "--offline", "--format", "json", *paths])])
+
+    def test_zizmor_is_clean_only_when_it_finished_every_file_it_was_given(self):
+        files = [".github/workflows/ci.yml", ".github/workflows/a b.yml", "action.yml"]
+        self.assertEqual(parsers.parse("zizmor", self.audit(given=files, audited=files)), ([], []))
+
+    def test_a_file_zizmor_passed_over_is_named_in_a_warning(self):
+        findings, warnings = parsers.parse("zizmor", self.audit(
+            given=[".github/workflows/ci.yml", ".github/workflows/broken.yml", "tools/action.yml"],
+            audited=[".github/workflows/ci.yml"]))
+        self.assertEqual(findings, [])
+        self.assertEqual(warnings, ["zizmor could not read 2 of the 3 files it was given, so they were not "
+                                    "audited: .github/workflows/broken.yml, tools/action.yml"])
+
+    def test_zizmor_auditing_none_of_its_files_is_not_a_clean_result(self):
+        with self.assertRaisesRegex(NothingToCheck, "did not report auditing any of the files"):
+            parsers.parse("zizmor", self.audit(given=[".github/workflows/ci.yml"], audited=[]))
+        # With findings in hand the run is kept, and says what it could not confirm.
+        report = [{"ident": "odd", "determinations": {"severity": "low"}, "locations": [{}]}]
+        findings, warnings = parsers.parse("zizmor", self.audit(given=["action.yml"], audited=[], report=report))
+        self.assertEqual(len(findings), 1)
+        self.assertIn("not confirmed that it read all 1", warnings[0])
 
     def test_output_that_is_not_a_report_is_an_error(self):
         for name in ("actionlint", "zizmor"):

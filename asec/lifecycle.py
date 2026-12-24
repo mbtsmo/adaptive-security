@@ -25,7 +25,8 @@ def create(workspace, engagement_id, kind, name):
     directory = workspace.engagement_dir(engagement_id)
     if directory.exists():
         raise AsecError(f"{directory} already exists")
-    directory.mkdir(parents=True, mode=0o700)
+    jsonio.private_dirs(directory.parent)
+    directory.mkdir(mode=0o700)
     (directory / "authorization").mkdir(mode=0o700)
     jsonio.write_json(directory / engagement_module.FILE_NAME,
                       engagement_module.template(engagement_id, kind, name))

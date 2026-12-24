@@ -61,6 +61,24 @@ def read_json(path):
         raise AsecError(f"{path} is not valid JSON: {error}") from None
 
 
+def private_dirs(path):
+    """Create `path` and any missing directories above it, each for its owner only.
+
+    `Path.mkdir(parents=True, mode=...)` gives the mode to the last directory
+    alone, and leaves the ones it creates on the way readable by everyone.
+    """
+    path = Path(path)
+    missing = []
+    for candidate in (path, *path.parents):
+        if candidate.exists():
+            break
+        missing.append(candidate)
+    for directory in reversed(missing):
+        with contextlib.suppress(FileExistsError):
+            directory.mkdir(mode=0o700)
+    return path
+
+
 def write_json(path, value, *, mode=0o600):
     """Write `value` to `path` so that a reader never sees half a file."""
     text = json.dumps(value, indent=2, ensure_ascii=False, allow_nan=False) + "\n"

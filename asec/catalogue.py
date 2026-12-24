@@ -5,6 +5,8 @@ turns it into a page people can read, so that no document has to repeat a pin
 and drift away from it. A test fails when the page and the registry disagree.
 """
 
+from dataclasses import dataclass
+
 from . import engagement as engagement_module
 
 FILE = "references/TOOLS.md"
@@ -44,6 +46,66 @@ def requests_text(profile):
     return "none to the target"
 
 
+@dataclass(frozen=True)
+class Needs:
+    """What an engagement must allow before the scope guard lets a profile run."""
+    for_a_name: tuple           # the types of scope entry that can cover a target given as a name
+    for_an_address: tuple       # ... and one given as an address
+    for_a_directory: bool
+    risk: str | None            # the lowest "highest risk class" that will do; None for a directory
+    rate: float | None          # the lowest requests_per_second that will do; None when any will
+    budget: int | None          # the lowest max_requests_per_run; None when any will
+    each_address: bool          # whether that budget is needed once for every address
+    stops_at_budget: bool       # the run stops when the budget is used, and is then incomplete
+    services: tuple             # outside services the engagement has to approve
+
+
+def needs(profile):
+    requests = profile.requests
+    kinds = profile.target_kinds
+    if profile.layer == "network":
+        name, address = ("cidr",), ("cidr",)
+    elif profile.layer == "application":
+        name = ("url", "host") if "url" in kinds else ("host",)
+        address = ("cidr",)
+    else:
+        name, address = (("host",) if profile.layer == "dns" else ()), ()
+    per_host = requests.get("per_host")
+    return Needs(
+        for_a_name=name, for_an_address=address, for_a_directory=profile.layer == "code",
+        risk=None if profile.layer == "code" else profile.risk,
+        rate=requests.get("peak_rate"),
+        budget=requests.get("estimate", per_host),
+        each_address=profile.per_address or per_host is not None,
+        stops_at_budget=bool(requests.get("counts")),
+        services=tuple(profile.external_services))
+
+
+def _needs_row(profile):
+    need = needs(profile)
+    if need.for_a_directory:
+        scope = "`path`"
+    elif profile.layer == "network":
+        scope = "`cidr` covering every address, also when the target is given as a name"
+    elif profile.layer == "dns":
+        scope = "`host`"
+    else:
+        scope = " or ".join(f"`{kind}`" for kind in need.for_a_name) + " for a name; `cidr` for an address"
+    if profile.requests["mode"] == "none":
+        rate = budget = "none"
+    else:
+        rate = "any" if need.rate is None else f"{need.rate:g}"
+        if need.budget is not None:
+            budget = f"{need.budget:,}" + (" for each address" if need.each_address else "")
+        elif need.stops_at_budget:
+            budget = "any; the run stops when the budget is used and is recorded as incomplete"
+        else:
+            budget = "any"
+    risk = "passive (a directory takes no other class)" if need.risk is None else need.risk
+    also = ", ".join(f"`{service}` listed under `external_services`" for service in need.services)
+    return (f"`{profile.id}`", scope, risk, rate, budget, also or "-")
+
+
 def _pin(tool):
     install = tool.install
     if install["method"] == "bundled":
@@ -61,7 +123,38 @@ def _pin(tool):
     return text
 
 
-def markdown(tools):
+def coverage(tools, domains):
+    """Each coverage domain with the profiles that inform part of it, in catalogue order."""
+    return [(domain, [profile.id for profile in tools.profiles.values() if domain in profile.coverage_domains])
+            for domain in domains]
+
+
+def _coverage_section(tools, domains):
+    rows = coverage(tools, domains)
+    informed = sum(1 for _, profiles in rows if profiles)
+    return [
+        "## What the profiles cover, and what they do not",
+        "",
+        f"The coverage catalogue ([COVERAGE.md](COVERAGE.md)) has {len(rows)} domains. The profiles above",
+        f"inform part of {informed} of them. No profile completes a domain: a clean run says only that the",
+        "things that profile looks for were not found.",
+        "",
+        f"The other {len(rows) - informed} have no profile. The ZAP workflows and PentAGI, which `asec` does "
+        "not run,",
+        "reach into some of them on a staging copy ([DYNAMIC-TESTING.md](DYNAMIC-TESTING.md)). The rest",
+        "need the review that a person, or an assistant following the skill, does by hand.",
+        "",
+        *_table(("Domain", "Profiles that inform part of it"),
+                [(domain, ", ".join(f"`{profile}`" for profile in profiles) or "no profile")
+                 for domain, profiles in rows]),
+        "",
+    ]
+
+
+def markdown(tools, domains=None):
+    if domains is None:
+        from . import report                        # imported here: report pulls in the runner
+        domains = report.domain_names()
     adopted = [tool for tool in tools.tools.values() if tool.status == "adopted"]
     candidates = [tool for tool in tools.tools.values() if tool.status != "adopted"]
     lines = [
@@ -113,6 +206,17 @@ def markdown(tools):
                 [(f"`{profile.id}`", profile.risk, tools.tools[profile.tool].name,
                   ", ".join(profile.target_kinds), profile.title) for profile in tools.profiles.values()]),
         "",
+        "### What an engagement must allow",
+        "",
+        "The scope guard refuses a profile unless the engagement has a scope entry of the right type",
+        "for the target, that entry allows the profile's risk class, and the limits that apply are at",
+        "least these. A new engagement starts at 1 request a second and 100 requests a run, which",
+        "allows only the profiles that need no more.",
+        "",
+        *_table(("Profile", "Scope entry", "Highest risk class at least", "`requests_per_second` at least",
+                 "`max_requests_per_run` at least", "Also"),
+                [_needs_row(profile) for profile in tools.profiles.values()]),
+        "",
     ]
     for profile in tools.profiles.values():
         lines += [f"### `{profile.id}`: {profile.title}", "", profile.description, "",
@@ -131,6 +235,7 @@ def markdown(tools):
         if profile.notes:
             lines.append(f"- {profile.notes}")
         lines += [f"- Coverage domains: {', '.join(profile.coverage_domains)}.", ""]
+    lines += _coverage_section(tools, domains)
     lines += [
         "## Candidates",
         "",

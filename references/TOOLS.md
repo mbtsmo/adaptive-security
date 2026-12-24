@@ -80,7 +80,7 @@ Reads an SSH server's banner and offered algorithms and flags weak or broken one
 
 Finds credentials and keys in files and in Git history.
 
-- Network: None. Traced on 2026-12-24: no network connection at all. Always run with --redact, so reports hold the place of a secret and never its value.
+- Network: None. Traced on 2026-12-24: no network connection at all. Always run with --redact, so reports hold the place of a secret and never its value. To read history it runs the system's git, which is given a clean copy of the repository and never the repository itself.
 - Source: <https://github.com/gitleaks/gitleaks>
 
 ### OSV-Scanner (`osv-scanner`)
@@ -161,6 +161,31 @@ chooses the profile and the target, and the scope guard supplies everything else
 | `workflows-lint` | passive | actionlint | path | GitHub Actions workflow mistakes |
 | `workflows-audit` | passive | zizmor | path | GitHub Actions workflow security |
 
+### What an engagement must allow
+
+The scope guard refuses a profile unless the engagement has a scope entry of the right type
+for the target, that entry allows the profile's risk class, and the limits that apply are at
+least these. A new engagement starts at 1 request a second and 100 requests a run, which
+allows only the profiles that need no more.
+
+| Profile | Scope entry | Highest risk class at least | `requests_per_second` at least | `max_requests_per_run` at least | Also |
+| --- | --- | --- | --- | --- | --- |
+| `web-exposure` | `host` for a name; `cidr` for an address | active | any | 3,500 | - |
+| `web-known-exploited` | `host` for a name; `cidr` for an address | active | any | 2,000 | - |
+| `tls-certificate` | `host` for a name; `cidr` for an address | safe | 5 | 60 for each address | - |
+| `tls-full` | `host` for a name; `cidr` for an address | active | 5 | 500 for each address | - |
+| `http-headers` | `url` or `host` for a name; `cidr` for an address | safe | 1 | 2 for each address | - |
+| `ssh-audit` | `host` for a name; `cidr` for an address | safe | 5 | 10 for each address | - |
+| `net-ports` | `cidr` covering every address, also when the target is given as a name | active | any | any; the run stops when the budget is used and is recorded as incomplete | - |
+| `net-services` | `cidr` covering every address, also when the target is given as a name | active | any | 200 for each address | - |
+| `net-services-scripts` | `cidr` covering every address, also when the target is given as a name | active | any | 200 for each address | - |
+| `dns-email` | `host` | passive | none | none | - |
+| `secrets` | `path` | passive (a directory takes no other class) | none | none | - |
+| `secrets-history` | `path` | passive (a directory takes no other class) | none | none | - |
+| `dependencies` | `path` | passive (a directory takes no other class) | none | none | `api.osv.dev` listed under `external_services` |
+| `workflows-lint` | `path` | passive (a directory takes no other class) | none | none | - |
+| `workflows-audit` | `path` | passive (a directory takes no other class) | none | none | - |
+
 ### `web-exposure`: Exposed files and misconfiguration
 
 Asks a web host for well-known paths that should not be public (backups, configuration, version-control folders, admin panels) and checks for common misconfiguration and takeover conditions. Measured on 2026-12-24 against a local fixture: 1,121 templates and about 3,200 requests to the one host, nearly all GET; seven were POST or DELETE.
@@ -233,7 +258,7 @@ As net-services, and also runs the Nmap scripts that are both in its default set
 
 ### `dns-email`: DNS and e-mail records
 
-Looks up a domain's public records through this machine's name servers and checks SPF, DMARC, mail servers, certificate-issuer limits (CAA) and whether the zone is signed. Nothing is sent to the domain's own systems.
+Looks up a domain's public records through this machine's name servers and checks SPF, DMARC, mail servers and certificate-issuer limits (CAA). It notes whether this machine's resolver validated the answers with DNSSEC, and does not check DKIM. Nothing is sent to the domain's own systems.
 
 - Requests: none to the target.
 - Coverage domains: Domain and edge, Email and human processes.
@@ -244,6 +269,7 @@ Searches the files of a directory for credentials and keys. Reports where each o
 
 - Requests: none to the target.
 - Warns when the scanned directory holds its own settings for the tool (`.gitleaks.toml`, `.gitleaksignore`), because they can hide findings.
+- Files larger than 25 MB are not searched; each one is named in a warning. Links are not followed.
 - Coverage domains: Cryptography and secrets, Source control and CI/CD.
 
 ### `secrets-history`: Secrets in Git history
@@ -251,7 +277,7 @@ Searches the files of a directory for credentials and keys. Reports where each o
 Searches every commit of a Git repository for credentials and keys, including ones that were later removed. Reports where each one is, never its value.
 
 - Requests: none to the target.
-- Warns when the scanned directory holds its own settings for the tool (`.gitleaks.toml`, `.gitleaksignore`), because they can hide findings.
+- The history is read from a clean copy made with git clone --no-local, never from the directory itself: Git obeys the settings a repository carries, and some of them make it run programs. The directory must be the top of the repository and hold its own history; a linked worktree, a submodule or a repository that borrows objects from another is not read. The project's own Gitleaks settings (.gitleaks.toml, .gitleaksignore) are not applied. Commits that no branch, tag or other ref leads to are not searched.
 - Coverage domains: Cryptography and secrets, Source control and CI/CD.
 
 ### `dependencies`: Vulnerable dependencies
@@ -261,7 +287,7 @@ Reads the lockfiles in a directory and asks the OSV database which packages have
 - Requests: none to the target.
 - Sends data to api.osv.dev. The engagement must list that service as approved.
 - Warns when the scanned directory holds its own settings for the tool (`**/osv-scanner.toml`), because they can hide findings.
-- Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned.
+- Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned, and links are not followed. A lockfile it cannot read is left out: when the run completes it is named in a warning, and when nothing else was found the run fails instead.
 - Coverage domains: Dependencies and registries.
 
 ### `workflows-lint`: GitHub Actions workflow mistakes
@@ -274,11 +300,54 @@ Checks the workflow files under .github/workflows for errors, including untruste
 
 ### `workflows-audit`: GitHub Actions workflow security
 
-Audits the workflow files of a repository for script injection, dangerous triggers, over-broad token permissions and unpinned actions. Works offline.
+Audits a repository's GitHub Actions workflows and action definitions, and its Dependabot and pre-commit settings, for script injection, dangerous triggers, over-broad token permissions and unpinned actions. Works offline.
 
 - Requests: none to the target.
 - Warns when the scanned directory holds its own settings for the tool (`zizmor.yml`, `zizmor.yaml`, `.github/zizmor.yml`, `.github/zizmor.yaml`), because they can hide findings.
+- zizmor is handed the files by name, so one that .gitignore ignores is audited like any other, and a link is never followed. A file it cannot read as what its name says it is, is named in a warning and not audited.
 - Coverage domains: Source control and CI/CD.
+
+## What the profiles cover, and what they do not
+
+The coverage catalogue ([COVERAGE.md](COVERAGE.md)) has 29 domains. The profiles above
+inform part of 9 of them. No profile completes a domain: a clean run says only that the
+things that profile looks for were not found.
+
+The other 20 have no profile. The ZAP workflows and PentAGI, which `asec` does not run,
+reach into some of them on a staging copy ([DYNAMIC-TESTING.md](DYNAMIC-TESTING.md)). The rest
+need the review that a person, or an assistant following the skill, does by hand.
+
+| Domain | Profiles that inform part of it |
+| --- | --- |
+| Inventory and architecture | `web-exposure`, `web-known-exploited`, `net-ports`, `net-services`, `net-services-scripts` |
+| Domain and edge | `web-exposure`, `tls-certificate`, `tls-full`, `dns-email` |
+| Identity lifecycle | no profile |
+| Federation and sessions | no profile |
+| Authorization and tenancy | no profile |
+| Input and interpreters | no profile |
+| HTTP and browser boundaries | `web-exposure`, `tls-full`, `http-headers` |
+| Protocol and intermediary behaviour | no profile |
+| APIs | no profile |
+| Files and parsers | no profile |
+| Outbound connectivity | no profile |
+| Business logic | no profile |
+| Concurrency and integrity | no profile |
+| Cryptography and secrets | `tls-certificate`, `tls-full`, `ssh-audit`, `secrets`, `secrets-history` |
+| Data and privacy | no profile |
+| Databases and storage | `net-ports` |
+| Dependencies and registries | `web-known-exploited`, `dependencies` |
+| Source control and CI/CD | `secrets`, `secrets-history`, `workflows-lint`, `workflows-audit` |
+| Cloud and infrastructure | no profile |
+| Hosts, containers and orchestration | `web-known-exploited`, `ssh-audit`, `net-ports`, `net-services`, `net-services-scripts` |
+| Serverless, edge and queues | no profile |
+| AI, agents and retrieval | no profile |
+| Integrations and vendors | no profile |
+| Email and human processes | `dns-email` |
+| Availability and cost abuse | no profile |
+| Detection and response | no profile |
+| Recovery and continuity | no profile |
+| Governance and physical dependencies | no profile |
+| Other surfaces discovered | no profile |
 
 ## Candidates
 

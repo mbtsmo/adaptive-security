@@ -112,7 +112,7 @@ class CommandLine(unittest.TestCase):
         self.run_cli("engagement", "new", "demo", "--kind", "internal", "--name", "Demo")
         code, out, _ = self.run_cli("audit", "verify", "demo")
         self.assertEqual(code, cli.OK)
-        self.assertIn("1 entries, chain intact", out)
+        self.assertIn("1 entry, chain intact", out)
         log = self.root / "engagements" / "demo" / "audit.jsonl"
         log.write_text(log.read_text().replace("engagement.created", "engagement.creates"))
         code, out, _ = self.run_cli("audit", "verify", "demo")

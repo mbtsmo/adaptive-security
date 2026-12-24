@@ -205,6 +205,9 @@ class Writing(ReportCase):
         written = report.write(self.lab.workspace, path, report.render(data, "md"))
         self.assertEqual(stat.S_IMODE(os.stat(written).st_mode), 0o600)
         self.assertTrue(written.read_text(encoding="utf-8").startswith("# Security test report: "))
+        # Both directories made on the way are private too, not only the last one.
+        for directory in (written.parent, written.parent.parent):
+            self.assertEqual(stat.S_IMODE(os.stat(directory).st_mode), 0o700, directory)
 
     def test_a_report_is_never_written_into_the_public_toolkit(self):
         for place in (ROOT / "report.md", ROOT / "references" / "report.html"):

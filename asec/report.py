@@ -326,7 +326,7 @@ def write(space, path, text):
     if workspace_module._inside(resolved, toolkit):
         raise ReportError(f"{resolved} is inside the toolkit repository, which is public. "
                           "A report names systems and findings; write it somewhere private.")
-    resolved.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    jsonio.private_dirs(resolved.parent)
     jsonio.write_text_atomic(resolved, text, mode=0o600)
     return resolved
 

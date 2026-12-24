@@ -29,7 +29,7 @@ _TARGET_PLACEHOLDERS = {
     "network": ("targets_file",),
     "application": ("target", "base_url", "address", "hostport"),
     "dns": ("host", "target"),
-    "code": ("path",),
+    "code": ("path", "repository"),
 }
 
 # Never, for any profile. Exact arguments, and arguments that begin with one of the prefixes.
@@ -60,8 +60,14 @@ DENIED = {
         "prefix": ("--proxy", "--file", "--mx"),
         "why": "it contacts outside services, uses a proxy, or takes targets of its own",
     },
-    "osv-scanner": {"exact": {"--experimental-call-analysis", "--call-analysis"}, "prefix": ("--call-analysis",),
-                    "why": "it builds and runs the code it scans"},
+    "osv-scanner": {"exact": {"--experimental-call-analysis", "--call-analysis", "fix"},
+                    "prefix": ("--call-analysis",),
+                    "why": "it builds and runs the code it scans, or rewrites its files"},
+    "gitleaks": {"exact": {"--follow-symlinks"}, "prefix": ("--follow-symlinks",),
+                 "why": "it reads through links that lead out of the directory in scope"},
+    "zizmor": {"exact": {"--fix", "--gh-token", "--gh-hostname"},
+               "prefix": ("--fix", "--gh-token", "--gh-hostname"),
+               "why": "it rewrites the files it audits, or signs in to GitHub"},
 }
 
 # Always, for every profile of the tool: (argument, the text that must follow it or None, reason).
@@ -256,10 +262,17 @@ def _profile_problems(profile, tools):
                                 f"external ones and may not name {', '.join(NMAP_SCRIPT_BANNED)}")
         if profile.get("parser"):
             problems.append(f"{where}: Nmap's output is kept as evidence and not parsed; see its licence note")
+    if tool["id"] == "gitleaks" and "git" in argv[1:2] and ("repository" not in names or "path" in names):
+        problems.append(f"{where}: Gitleaks reads history by running Git in the directory it is given, and Git "
+                        "obeys that repository's own settings, which can run programs; give it {repository}, "
+                        "the clean copy, and never {path}")
     if tool["id"] == "osv-scanner" and "api.osv.dev" not in profile.get("external_services", []):
         problems.append(f"{where}: OSV-Scanner sends package names to api.osv.dev; declare it")
     if tool["id"] == "zizmor" and "--offline" not in argv and not profile.get("external_services"):
         problems.append(f"{where}: zizmor must run with --offline, or declare the service it contacts")
+    if tool["id"] == "zizmor" and names & {"path", "repository"}:
+        problems.append(f"{where}: given a directory, zizmor follows a file that is a link out of it and passes "
+                        "over what .gitignore names; hand it the files with {files:PATTERN} instead")
     return problems
 
 

@@ -165,18 +165,32 @@ class _Values(dict):
 
 
 def _expand_files(pattern, root):
-    """Regular files under `root` that match `pattern`, which may not climb out of it."""
+    """Regular files under `root` that match `pattern`, which may not climb out of it.
+
+    A pattern is a glob from the root, or `**/name` for the files of that name at
+    any depth. A link is never returned, and one that leads out of the directory
+    is never followed: a tool is only ever handed files that are really inside
+    it. `.git` is not searched. No more than MAX_FILES + 1 files come back.
+    """
     if pattern.startswith("/") or ".." in pattern.split("/"):
         raise RunError(f"the file pattern {pattern!r} must stay inside the target directory")
     root = os.path.realpath(root)
+    if pattern.startswith("**/"):
+        candidates = []
+        for directory, folders, files in os.walk(root):
+            folders[:] = sorted(name for name in folders if name != ".git")
+            candidates += [os.path.join(directory, name) for name in sorted(files) if name == pattern[3:]]
+            if len(candidates) > MAX_FILES:
+                break
+    else:
+        candidates = [os.path.join(root, name) for name in sorted(glob.glob(pattern, root_dir=root))]
     found = []
-    for name in sorted(glob.glob(pattern, root_dir=root)):
-        path = os.path.join(root, name)
+    for path in candidates:
         if os.path.islink(path) or not os.path.isfile(path):
             continue
         if os.path.realpath(path).startswith(root + os.sep):
             found.append(path)
-    return found[:MAX_FILES]
+    return found[:MAX_FILES + 1]
 
 
 def _own_settings(patterns, root, limit=50):
@@ -198,26 +212,42 @@ def _own_settings(patterns, root, limit=50):
     return sorted(found)[:limit]
 
 
-def _build(profile, values, target):
-    """The argument list for one invocation, or None when a file pattern is all it had and nothing matched."""
-    argv, patterns, matched = [], 0, 0
+def _build(profile, values, target, warnings):
+    """The argument list for one invocation, or None when file patterns are all it had and nothing matched.
+
+    A file that several patterns match is passed once. No more than MAX_FILES are
+    passed; when there are more, a warning says so.
+    """
+    argv, patterns, passed, cut = [], 0, set(), False
     for template in profile.argv:
         names = registry_module.placeholders(template)
         if len(names) == 1 and names[0].startswith("files:"):
             patterns += 1
-            files = _expand_files(names[0][len("files:"):], target.path)
-            matched += len(files)
-            argv.extend(files)
+            for path in _expand_files(names[0][len("files:"):], target.path):
+                if path in passed:
+                    continue
+                if len(passed) >= MAX_FILES:
+                    cut = True
+                    break
+                passed.add(path)
+                argv.append(path)
         else:
             argv.append(registry_module.render(template, values))
-    if patterns and not matched:
+    if patterns and not passed:
         return None
+    if cut:
+        warnings.append(f"more than {MAX_FILES:,} files matched; only the first {MAX_FILES:,} were checked")
     return argv
 
 
+def _base_environment(home):
+    """What every tool starts with. Git, when a tool runs it, never asks questions and stays off the network."""
+    return {"PATH": SAFE_PATH, "HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC",
+            "TMPDIR": str(home / "tmp"), "GIT_TERMINAL_PROMPT": "0", "GIT_ALLOW_PROTOCOL": "file"}
+
+
 def _environment(profile, values, home):
-    env = {"PATH": SAFE_PATH, "HOME": str(home), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TZ": "UTC",
-           "TMPDIR": str(home / "tmp"), "NO_COLOR": "1"}
+    env = {**_base_environment(home), "NO_COLOR": "1"}
     if profile.external_services:
         # Only a profile that is approved to talk to an outside service may use this machine's proxy.
         # A scan of a target never goes through one: it would hand the traffic to a third party.
@@ -300,6 +330,108 @@ def _evidence(out):
     return listed
 
 
+def _git_directory(top):
+    """Where the repository whose top directory is `top` keeps its history.
+
+    Returns (directory, None); (None, None) when `top` is not the top of a
+    repository; and (None, why) when the repository keeps history outside `top`:
+    a linked worktree, a submodule, borrowed objects or a link. The scope entry
+    allows a directory and what is in it, so history kept elsewhere is not read.
+    """
+    top = os.path.realpath(top)
+    inner = os.path.join(top, ".git")
+    if os.path.lexists(inner):
+        if os.path.islink(inner) or not os.path.isdir(inner):
+            return None, ("its .git is not a directory, so its history is kept somewhere else (a linked "
+                          "worktree or a submodule); give the top directory of the main clone")
+        store = inner
+    elif os.path.isfile(os.path.join(top, "HEAD")) and all(
+            os.path.isdir(os.path.join(top, name)) for name in ("objects", "refs")):
+        store = top                                            # a bare repository
+    else:
+        return None, None
+    if os.path.lexists(os.path.join(store, "commondir")):
+        return None, "it is a linked worktree, whose history is kept in the main clone; give that directory"
+    with contextlib.suppress(OSError):
+        if Path(store, "objects", "info", "alternates").read_text(encoding="utf-8", errors="replace").strip():
+            return None, ("it borrows its history from another repository (objects/info/alternates); "
+                          "scan a full clone instead")
+    for directory, folders, files in os.walk(store):
+        for name in (*folders, *files):
+            path = os.path.join(directory, name)
+            if os.path.islink(path) and not (os.path.realpath(path) + os.sep).startswith(store + os.sep):
+                return None, (f"{os.path.relpath(path, top)} is a link that leads out of the directory, so "
+                              "part of its history is kept somewhere else")
+    return store, None
+
+
+def _ref_names(store):
+    """The names of the refs kept in the Git directory `store`, read from its files."""
+    names = set()
+    with contextlib.suppress(OSError):
+        for line in Path(store, "packed-refs").read_text(encoding="utf-8", errors="replace").splitlines():
+            sha, _, name = line.partition(" ")
+            if name and sha[:1] not in ("#", "^"):
+                names.add(name.strip())
+    for directory, _, files in os.walk(os.path.join(store, "refs")):
+        names.update(os.path.relpath(os.path.join(directory, name), store).replace(os.sep, "/")
+                     for name in files if not name.endswith(".lock"))
+    return names
+
+
+def _clean_copy(top, home, out, stop_reason, warnings):
+    """Copy the history of the repository at `top` into the run's throwaway directory.
+
+    Git obeys the settings a repository carries in its .git directory, and some
+    of them make Git run programs: `git log -p`, which is how a history scanner
+    reads commits, runs a text-conversion filter named there. A scanned
+    repository can come from anyone, so no tool is pointed at it. Its history is
+    fetched instead, which is what Git's documentation says to do with a .git
+    directory that is not trusted: `git clone --no-local` copies commits and
+    refs, and leaves settings and hooks behind.
+
+    Returns (copy, None, None), or (None, status, why) when there is no copy.
+    """
+    store, problem = _git_directory(top)
+    if problem:
+        return None, FAILED, f"the history was not read: {problem}"
+    if store is None:
+        return None, NOT_APPLICABLE, "the directory is not the top of a Git repository, so it has no history"
+    git = shutil.which("git", path=SAFE_PATH)
+    if git is None:
+        return None, FAILED, "git was not found in the system's own program directories"
+    with contextlib.suppress(OSError):
+        if Path(store, "shallow").read_text(encoding="utf-8", errors="replace").strip():
+            warnings.append("the repository is a shallow clone: commits from before its cut-off are not in "
+                            "it, so they were not searched")
+    copy = home / "repository.git"
+    stdout, stderr = out / "clone-stdout.txt", out / "clone-stderr.txt"
+    code, ended, _ = _execute([git, "clone", "--mirror", "--no-local", "--quiet", "--", store, str(copy)],
+                              _base_environment(home), str(out), stdout, stderr, stop_reason)
+    if ended == "stopped":
+        return None, STOPPED, "a STOP file appeared while the repository was being copied"
+    if ended:
+        return None, INCOMPLETE, "the run ended while the repository was being copied; nothing was searched"
+    if code != 0:
+        return None, FAILED, ("Git could not make a clean copy of the repository"
+                              + ("" if code is None else f" (exit code {code})") + "; see clone-stderr.txt")
+    for log in (stdout, stderr):
+        with contextlib.suppress(OSError):
+            if log.stat().st_size == 0:
+                log.unlink()
+    # A repository's settings can keep refs from being copied (hideRefs), and a ref can be broken.
+    if os.path.isdir(os.path.join(store, "reftable")):
+        warnings.append("the repository keeps its refs in the reftable format, which asec does not read, so it "
+                        "could not confirm that every ref was copied")
+    else:
+        left = sorted(_ref_names(store) - _ref_names(copy))
+        if left:
+            shown = ", ".join(left[:3]) + (f" and {len(left) - 3} more" if len(left) > 3 else "")
+            warnings.append(f"not copied from the repository: {shown}. Commits that only "
+                            f"{'this ref leads' if len(left) == 1 else 'these refs lead'} to were not searched")
+    return copy, None, None
+
+
 def _check_options(profile, options):
     options = dict(options or {})
     for name in options:
@@ -345,6 +477,12 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
                             "The tool may apply them, so this result can leave out whatever they tell it "
                             "to ignore")
 
+    repository = None
+    if _uses(profile, "repository"):
+        repository, status, why = _clean_copy(target.path, home, out, stop_reason, warnings)
+        if repository is None:
+            return status, why, invocations, warnings
+
     port = target.port if target.port is not None else profile.default_port
     host = target.address_text
     count, seconds = rate_pair(decision.rate) if decision.rate else (1, 1)
@@ -356,6 +494,8 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
         "exclude_file": str(exclude_file), "targets_file": str(targets_file),
         "resolvers_file": str(resolvers_file),
     }
+    if repository is not None:
+        base["repository"] = str(repository)
     named = host if host and ":" not in host else f"[{host}]"
     if port is not None:
         base.update(port=port, hostport=f"{named}:{port}")
@@ -393,7 +533,7 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
             values = _Values({**base, "n": number, "address": "" if address is None else str(address)},
                              tools, prefix)
             try:
-                argv = _build(profile, values, target)
+                argv = _build(profile, values, target, warnings)
                 env = _environment(profile, values, home)
                 env.update((lab or {}).get("env", {}))
                 for wanted, source in profile.copy.items():
@@ -409,13 +549,17 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
             code, ended, took = _execute(argv, env, str(out), stdout, stderr, stop_reason)
             if ended in ("stopped", "time", "output"):
                 status = STOPPED if ended == "stopped" else INCOMPLETE
-            elif code is None or code not in profile.ok_exit_codes:
+            elif code is None or code not in (*profile.ok_exit_codes, *profile.nothing_exit_codes):
                 status = FAILED
             else:
                 status = COMPLETED
             invocations.append({"n": number, "address": None if address is None else str(address),
                                 "port": port, "argv": argv, "exit_code": code, "ended": ended,
                                 "seconds": round(took, 2), "status": status, "stdout": stdout})
+            if not ended and code in profile.nothing_exit_codes:
+                return NOT_APPLICABLE, (f"{tools.tools[profile.tool].name} found nothing it could check in "
+                                        f"what it was given; see {stderr.name} for what it said"), \
+                    invocations, warnings
 
     status = _worst([item["status"] for item in invocations])
     if status == COMPLETED and untested and profile.layer in ("network", "application"):
@@ -496,7 +640,7 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
             return RunResult(REFUSED, f"the run could not be recorded, so it did not start: {error}",
                              decision=decision)
 
-        out.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        jsonio.private_dirs(out.parent)
         out.mkdir(mode=0o700)
         (home / "tmp").mkdir(parents=True, mode=0o700)
         warnings, notes, invocations, found = [], [], [], []

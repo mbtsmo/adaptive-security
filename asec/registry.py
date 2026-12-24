@@ -38,13 +38,15 @@ _DIGEST = re.compile(r"^sha256:[0-9a-f]{64}\Z")
 _TOKEN = re.compile(r"\{\{|\}\}|\{([^{}]*)\}|[{}]")
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*\Z")
 _FILES = re.compile(r"^\{files:([A-Za-z0-9_.*/-]+)\}\Z")
+_FILES_ANYWHERE = re.compile(r"^\{files:\*\*/[A-Za-z0-9_.-]+\}\Z")
 
 # What an argument template may contain. `bin:NAME` and `tool:NAME` point into
 # the tools prefix and `files:PATTERN` becomes the matching files under a code
-# target; the rest are filled in from the guard's decision.
+# target; the rest are filled in from the guard's decision. `repository` is a
+# clean copy of the target's Git repository that the runner makes for the run.
 PLACEHOLDERS = ("target", "base_url", "host", "port", "hostport", "address", "n", "path", "out", "home", "rate",
                 "rate_count", "rate_seconds", "concurrency", "exclude_file", "targets_file",
-                "resolvers_file", "seconds")
+                "resolvers_file", "seconds", "repository")
 PREFIXED = ("bin", "tool", "files")
 # Variables a profile may not set: they would change what runs, or where it sends data.
 FORBIDDEN_ENV = ("PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "HTTP_PROXY",
@@ -108,6 +110,7 @@ class Profile:
     default_port: int | None = None
     coverage_domains: tuple = ()
     ok_exit_codes: tuple = (0,)
+    nothing_exit_codes: tuple = ()      # the tool's way of saying it found nothing of the kind it checks
     env: dict = field(default_factory=dict)
     copy: dict = field(default_factory=dict)
     options: dict = field(default_factory=dict)
@@ -344,7 +347,7 @@ def problems_in(raw):
         allowed = {"id", "tool", "title", "description", "risk", "layer", "target_kinds", "requests",
                    "timeout_seconds", "argv", "builtin", "parser", "external_services", "excludes",
                    "per_address", "any_path", "default_port", "coverage_domains", "ok_exit_codes",
-                   "env", "copy", "options", "own_settings", "notes"}
+                   "nothing_exit_codes", "env", "copy", "options", "own_settings", "notes"}
         for key in profile:
             if key not in allowed:
                 problems.append(f"{where} has an unknown key {key!r}")
@@ -408,6 +411,12 @@ def problems_in(raw):
                     if "{files:" in argument and (layer != "code" or not _FILES.match(argument)):
                         problems.append(f"{where}.argv: {{files:PATTERN}} must be a whole argument of a "
                                         "code profile, with a plain pattern")
+                    elif "{files:" in argument and "**" in argument and not _FILES_ANYWHERE.match(argument):
+                        problems.append(f"{where}.argv: in {{files:PATTERN}}, ** may only come first, as "
+                                        "**/NAME, for the files of that name at any depth")
+                    if "{repository}" in argument and (layer != "code" or argument != "{repository}"):
+                        problems.append(f"{where}.argv: {{repository}} must be a whole argument of a "
+                                        "code profile")
                 if not isinstance(argv[0], str) or not re.fullmatch(r"\{bin:[A-Za-z0-9._-]+\}", argv[0]):
                     problems.append(f"{where}.argv must start with a {{bin:NAME}} from the tools prefix")
         for key in ("env", "copy"):
@@ -445,6 +454,12 @@ def problems_in(raw):
         if not isinstance(codes, list) or not codes or any(
                 isinstance(code, bool) or not isinstance(code, int) for code in codes):
             problems.append(f"{where}.ok_exit_codes must be a list of whole numbers")
+        nothing = profile.get("nothing_exit_codes", [])
+        if not isinstance(nothing, list) or any(
+                isinstance(code, bool) or not isinstance(code, int) or not 1 <= code <= 255 for code in nothing) \
+                or (isinstance(codes, list) and set(nothing) & set(codes)) or (nothing and not argv):
+            problems.append(f"{where}.nothing_exit_codes must list exit codes from 1 to 255 of a command, "
+                            "none of which is in ok_exit_codes")
         for key in ("external_services", "coverage_domains"):
             if not isinstance(profile.get(key, []), list) or any(
                     not isinstance(item, str) or not item for item in profile.get(key, [])):
@@ -470,7 +485,8 @@ def _profile(raw):
         external_services=tuple(raw.get("external_services", ())), excludes=bool(raw.get("excludes", False)),
         per_address=bool(raw.get("per_address", False)), any_path=bool(raw.get("any_path", False)),
         default_port=raw.get("default_port"), coverage_domains=tuple(raw.get("coverage_domains", ())),
-        ok_exit_codes=tuple(raw.get("ok_exit_codes", (0,))), env=dict(raw.get("env", {})),
+        ok_exit_codes=tuple(raw.get("ok_exit_codes", (0,))),
+        nothing_exit_codes=tuple(raw.get("nothing_exit_codes", ())), env=dict(raw.get("env", {})),
         copy=dict(raw.get("copy", {})), options=dict(raw.get("options", {})),
         own_settings=tuple(raw.get("own_settings", ())), notes=raw.get("notes", ""))
 

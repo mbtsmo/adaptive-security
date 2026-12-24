@@ -106,7 +106,10 @@ class Gate(unittest.TestCase):
                 ("web-exposure", "-proxy"), ("web-exposure", "-iserver"), ("web-exposure", "-l"),
                 ("web-exposure", "-update-templates"), ("web-exposure", "-cloud-upload"),
                 ("tls-full", "--phone-out"), ("tls-full", "--proxy=198.51.100.1:8080"), ("tls-full", "--file"),
-                ("dependencies", "--call-analysis=go")):
+                ("dependencies", "--call-analysis=go"), ("dependencies", "fix"),
+                ("secrets", "--follow-symlinks"), ("secrets-history", "--follow-symlinks"),
+                ("workflows-audit", "--fix"), ("workflows-audit", "--fix=all"),
+                ("workflows-audit", "--gh-token"), ("workflows-audit", "--gh-hostname=github.example.com")):
             with self.subTest(profile=profile_id, argument=argument):
                 self.assertRefused(lambda raw, p=profile_id, a=argument: profile_of(raw, p)["argv"].append(a),
                                    "is not allowed")
@@ -216,6 +219,21 @@ class Gate(unittest.TestCase):
         self.assertRefused(lambda raw: profile_of(raw, "dependencies").pop("external_services"), "api.osv.dev")
         self.assertRefused(lambda raw: profile_of(raw, "workflows-audit")["argv"].remove("--offline"), "--offline")
 
+    def test_a_history_scan_may_only_be_given_the_clean_copy(self):
+        # Git obeys the settings of the repository it is run in; see tests/test_clean_copy.py.
+        def direct(raw):
+            argv = profile_of(raw, "secrets-history")["argv"]
+            argv[argv.index("{repository}")] = "{path}"
+        self.assertRefused(direct, "the clean copy, and never {path}")
+        self.assertRefused(lambda raw: profile_of(raw, "secrets-history")["argv"].append("{path}"),
+                           "the clean copy, and never {path}")
+        self.assertEqual(profile_of(RAW, "secrets")["argv"][1], "dir")          # files are read without Git
+        self.assertIn({"command": "git", "package": "git"}, tool_of(RAW, "gitleaks")["system"])
+
+    def test_the_workflow_audit_may_not_be_handed_a_directory(self):
+        self.assertRefused(lambda raw: profile_of(raw, "workflows-audit")["argv"].append("{path}"),
+                           "hand it the files with {files:PATTERN}")
+
     def test_a_profile_that_connects_cannot_be_called_passive(self):
         self.assertRefused(lambda raw: profile_of(raw, "tls-certificate").update(risk="passive"),
                            "cannot be passive")
@@ -257,6 +275,42 @@ class SmallRegistries(unittest.TestCase):
                         profile_raw(own_settings=["../outside"]), profile_raw(own_settings=["/etc/passwd"])):
             with self.subTest(profile=profile), self.assertRaises(RegistryError):
                 registry.parse(registry_raw(profiles=[profile]))
+
+    def test_the_clean_copy_is_for_code_profiles_and_is_a_whole_argument(self):
+        registry.parse(registry_raw(profiles=[profile_raw(argv=["{bin:fake}", "{repository}"])]))
+        network = {"risk": "active", "layer": "network", "target_kinds": ["ip"],
+                   "requests": {"mode": "rate", "default_rate": 5, "per_host": 10}}
+        for profile in (profile_raw(argv=["{bin:fake}", "--source={repository}"]),
+                        profile_raw(argv=["{bin:fake}", "{repository}", "{targets_file}", "{rate}"], **network)):
+            with self.subTest(profile=profile), self.assertRaisesRegex(RegistryError, "repository"):
+                registry.parse(registry_raw(profiles=[profile]))
+
+    def test_a_name_at_any_depth_is_the_only_use_of_a_double_star(self):
+        registry.parse(registry_raw(profiles=[profile_raw(argv=["{bin:fake}", "{files:**/action.yml}"])]))
+        for pattern in ("**", "**/*.yml", "a/**/b.yml", "**/a/b.yml", "***/a.yml"):
+            with self.subTest(pattern=pattern), self.assertRaisesRegex(RegistryError, "files:PATTERN"):
+                registry.parse(registry_raw(profiles=[profile_raw(argv=["{bin:fake}", f"{{files:{pattern}}}"])]))
+
+    def test_the_workflow_audit_is_handed_files_and_never_the_directory(self):
+        # Given a directory, zizmor 1.33.1 followed a workflow file that was a link out of it, and passed
+        # over every file that .gitignore names; see the detector check.
+        argv = profile_of(RAW, "workflows-audit")["argv"]
+        self.assertNotIn("{path}", argv)
+        self.assertEqual([item for item in argv if item.startswith("{files:")],
+                         ["{files:.github/workflows/*.yml}", "{files:.github/workflows/*.yaml}",
+                          "{files:.github/dependabot.yml}", "{files:.github/dependabot.yaml}",
+                          "{files:**/action.yml}", "{files:**/action.yaml}",
+                          "{files:.pre-commit-config.yaml}", "{files:.pre-commit-hooks.yaml}"])
+
+    def test_exit_codes_that_mean_nothing_to_check_are_checked(self):
+        tools = registry.parse(registry_raw(profiles=[profile_raw(nothing_exit_codes=[3])]))
+        self.assertEqual(tools.profile("fake-scan").nothing_exit_codes, (3,))
+        for codes in ([0], [300], ["3"], [True], 3):
+            with self.subTest(codes=codes), self.assertRaisesRegex(RegistryError, "nothing_exit_codes"):
+                registry.parse(registry_raw(profiles=[profile_raw(nothing_exit_codes=codes)]))
+        overlap = profile_raw(ok_exit_codes=[0, 3], nothing_exit_codes=[3])
+        with self.assertRaisesRegex(RegistryError, "nothing_exit_codes"):
+            registry.parse(registry_raw(profiles=[overlap]))
 
     def test_templates_render_with_literal_braces(self):
         self.assertEqual(registry.render("{{{{json .}}}}", {}), "{{json .}}")

@@ -139,7 +139,10 @@ class CompletedRun(RunnerCase):
             result = self.run_profile("fake-env")
         seen = json.loads((self.lab.evidence(result) / "env.json").read_text(encoding="utf-8"))
         self.assertEqual(set(seen["env"]) - {"LC_CTYPE"},
-                         {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "NO_COLOR", "FAKE_HOME"})
+                         {"PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "NO_COLOR", "FAKE_HOME",
+                          "GIT_TERMINAL_PROMPT", "GIT_ALLOW_PROTOCOL"})
+        # Git, if a tool runs it, may not ask for a password or fetch anything over the network.
+        self.assertEqual((seen["env"]["GIT_TERMINAL_PROMPT"], seen["env"]["GIT_ALLOW_PROTOCOL"]), ("0", "file"))
         self.assertEqual(seen["env"]["PATH"], runner.SAFE_PATH)
         self.assertEqual(seen["env"]["HOME"], str(self.lab.evidence(result) / ".home"))
         self.assertEqual(seen["env"]["FAKE_HOME"], seen["env"]["HOME"])
@@ -339,6 +342,67 @@ class Helpers(unittest.TestCase):
             for pattern in ("/etc/*", "../*", "a/../../b"):
                 with self.subTest(pattern=pattern), self.assertRaises(runner.RunError):
                     runner._expand_files(pattern, root)
+
+    def tree(self):
+        """A directory to scan, beside a directory that is not part of it."""
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        top = Path(temporary.name).resolve()
+        root, outside = top / "root", top / "outside"
+        for directory in (root / "a" / "b", root / ".git" / "x", outside / "c"):
+            directory.mkdir(parents=True)
+        for path in (root / "action.yml", root / "a" / "action.yml", root / "a" / "b" / "action.yml",
+                     root / "a" / "other.yml", root / ".git" / "x" / "action.yml", outside / "action.yml",
+                     outside / "c" / "action.yml"):
+            path.write_text("x\n", encoding="utf-8")
+        return root, outside
+
+    def test_a_name_can_be_matched_at_any_depth(self):
+        root, _ = self.tree()
+        found = runner._expand_files("**/action.yml", root)
+        self.assertEqual([os.path.relpath(path, root) for path in found],
+                         ["action.yml", "a/action.yml", "a/b/action.yml"])          # and never under .git
+
+    def test_a_link_is_never_handed_to_a_tool(self):
+        root, outside = self.tree()
+        os.symlink(outside / "action.yml", root / "a" / "b" / "linked.yml")           # a file outside
+        os.symlink(outside / "c", root / "linked")                                    # a directory outside
+        os.symlink(root / "a" / "other.yml", root / "inside.yml")                     # even one that stays inside
+        os.symlink(outside, root / "a" / "out")
+        self.assertEqual([os.path.relpath(path, root) for path in runner._expand_files("**/action.yml", root)],
+                         ["action.yml", "a/action.yml", "a/b/action.yml"])
+        self.assertEqual(runner._expand_files("a/b/*.yml", root), [str(root / "a" / "b" / "action.yml")])
+        self.assertEqual(runner._expand_files("*.yml", root), [str(root / "action.yml")])
+        self.assertEqual(runner._expand_files("linked/*.yml", root), [])
+        self.assertEqual(runner._expand_files("a/out/*.yml", root), [])
+
+    def profile(self, *patterns):
+        tools = registry.parse(registry_raw(profiles=[
+            profile_raw(argv=["{bin:fake}", "report", *(f"{{files:{pattern}}}" for pattern in patterns)])]))
+        return tools.profile("fake-scan")
+
+    def test_a_file_that_two_patterns_match_is_passed_once(self):
+        root, _ = self.tree()
+        warnings = []
+        argv = runner._build(self.profile("*.yml", "**/action.yml", "a/*.yml"), {"bin:fake": "/x/fake"},
+                             types.SimpleNamespace(path=str(root)), warnings)
+        self.assertEqual([os.path.relpath(path, root) for path in argv[2:]],
+                         ["action.yml", "a/action.yml", "a/b/action.yml", "a/other.yml"])
+        self.assertEqual(warnings, [])
+
+    def test_no_match_at_all_means_there_is_nothing_to_run(self):
+        root, _ = self.tree()
+        self.assertIsNone(runner._build(self.profile("*.toml", "**/nothing.yml"), {"bin:fake": "/x/fake"},
+                                        types.SimpleNamespace(path=str(root)), []))
+
+    def test_more_files_than_may_be_passed_are_cut_with_a_warning(self):
+        root, _ = self.tree()
+        warnings = []
+        with mock.patch.object(runner, "MAX_FILES", 2):
+            argv = runner._build(self.profile("**/action.yml", "a/*.yml"), {"bin:fake": "/x/fake"},
+                                 types.SimpleNamespace(path=str(root)), warnings)
+        self.assertEqual(len(argv[2:]), 2)
+        self.assertEqual(warnings, ["more than 2 files matched; only the first 2 were checked"])
 
     def test_the_worst_outcome_of_several_commands_wins(self):
         self.assertEqual(runner._worst(["completed", "failed", "incomplete"]), "incomplete")

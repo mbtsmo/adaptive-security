@@ -137,7 +137,8 @@
         "h1": "h1:PmEvCfVI7ti9dV3s5aMZUY7sS2GxRvG3yzih7E+cS3w=",
         "binary": "gitleaks"
       },
-      "network": "None. Traced on 2026-12-24: no network connection at all. Always run with --redact, so reports hold the place of a secret and never its value.",
+      "system": [{"command": "git", "package": "git"}],
+      "network": "None. Traced on 2026-12-24: no network connection at all. Always run with --redact, so reports hold the place of a secret and never its value. To read history it runs the system's git, which is given a clean copy of the repository and never the repository itself.",
       "detector": "gitleaks",
       "added": "2026-12-24",
       "reviewed": "2026-12-24"
@@ -532,7 +533,7 @@
       "id": "dns-email",
       "tool": "asec",
       "title": "DNS and e-mail records",
-      "description": "Looks up a domain's public records through this machine's name servers and checks SPF, DMARC, mail servers, certificate-issuer limits (CAA) and whether the zone is signed. Nothing is sent to the domain's own systems.",
+      "description": "Looks up a domain's public records through this machine's name servers and checks SPF, DMARC, mail servers and certificate-issuer limits (CAA). It notes whether this machine's resolver validated the answers with DNSSEC, and does not check DKIM. Nothing is sent to the domain's own systems.",
       "risk": "passive",
       "layer": "dns",
       "target_kinds": ["host"],
@@ -556,6 +557,7 @@
         "--report-path", "{out}/gitleaks.json", "--exit-code", "0", "--max-target-megabytes", "25", "{path}"
       ],
       "own_settings": [".gitleaks.toml", ".gitleaksignore"],
+      "notes": "Files larger than 25 MB are not searched; each one is named in a warning. Links are not followed.",
       "parser": "gitleaks",
       "coverage_domains": ["Cryptography and secrets", "Source control and CI/CD"]
     },
@@ -571,11 +573,11 @@
       "timeout_seconds": 3600,
       "argv": [
         "{bin:gitleaks}", "git", "--redact", "--no-banner", "--no-color", "--report-format", "json",
-        "--report-path", "{out}/gitleaks.json", "--exit-code", "0", "{path}"
+        "--report-path", "{out}/gitleaks.json", "--exit-code", "0", "{repository}"
       ],
-      "own_settings": [".gitleaks.toml", ".gitleaksignore"],
       "parser": "gitleaks",
-      "coverage_domains": ["Cryptography and secrets", "Source control and CI/CD"]
+      "coverage_domains": ["Cryptography and secrets", "Source control and CI/CD"],
+      "notes": "The history is read from a clean copy made with git clone --no-local, never from the directory itself: Git obeys the settings a repository carries, and some of them make it run programs. The directory must be the top of the repository and hold its own history; a linked worktree, a submodule or a repository that borrows objects from another is not read. The project's own Gitleaks settings (.gitleaks.toml, .gitleaksignore) are not applied. Commits that no branch, tag or other ref leads to are not searched."
     },
     {
       "id": "dependencies",
@@ -594,7 +596,7 @@
       "ok_exit_codes": [0, 1],
       "external_services": ["api.osv.dev"],
       "own_settings": ["**/osv-scanner.toml"],
-      "notes": "Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned.",
+      "notes": "Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned, and links are not followed. A lockfile it cannot read is left out: when the run completes it is named in a warning, and when nothing else was found the run fails instead.",
       "parser": "osv-scanner",
       "coverage_domains": ["Dependencies and registries"]
     },
@@ -621,16 +623,22 @@
       "id": "workflows-audit",
       "tool": "zizmor",
       "title": "GitHub Actions workflow security",
-      "description": "Audits the workflow files of a repository for script injection, dangerous triggers, over-broad token permissions and unpinned actions. Works offline.",
+      "description": "Audits a repository's GitHub Actions workflows and action definitions, and its Dependabot and pre-commit settings, for script injection, dangerous triggers, over-broad token permissions and unpinned actions. Works offline.",
       "risk": "passive",
       "layer": "code",
       "target_kinds": ["path"],
       "requests": {"mode": "none"},
       "timeout_seconds": 300,
-      "argv": ["{bin:zizmor}", "--offline", "--no-progress", "--no-exit-codes", "--color", "never", "--format", "json", "{path}"],
+      "argv": ["{bin:zizmor}", "--offline", "--no-progress", "--no-exit-codes", "--color", "never", "--format", "json",
+               "{files:.github/workflows/*.yml}", "{files:.github/workflows/*.yaml}",
+               "{files:.github/dependabot.yml}", "{files:.github/dependabot.yaml}",
+               "{files:**/action.yml}", "{files:**/action.yaml}",
+               "{files:.pre-commit-config.yaml}", "{files:.pre-commit-hooks.yaml}"],
+      "nothing_exit_codes": [3],
       "own_settings": ["zizmor.yml", "zizmor.yaml", ".github/zizmor.yml", ".github/zizmor.yaml"],
       "parser": "zizmor",
-      "coverage_domains": ["Source control and CI/CD"]
+      "coverage_domains": ["Source control and CI/CD"],
+      "notes": "zizmor is handed the files by name, so one that .gitignore ignores is audited like any other, and a link is never followed. A file it cannot read as what its name says it is, is named in a warning and not audited."
     }
   ]
 }

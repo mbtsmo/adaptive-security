@@ -22,6 +22,11 @@ def _out(text=""):
     print(text)
 
 
+def _count(number, noun, plural=None):
+    """'1 file', '3 files': the number with the right form of the noun."""
+    return f"{number:,} {noun if number == 1 else plural or noun + 's'}"
+
+
 def _workspace(args):
     return workspace.find(getattr(args, "workspace", None))
 
@@ -100,7 +105,7 @@ def cmd_engagement_validate(args):
     directory = space.existing_engagement_dir(args.id)
     _, engagement, problems, warnings = engagement_module.read(directory)
     if engagement is None:
-        _out(f"{args.id}: {len(problems)} problem(s) to fix")
+        _out(f"{args.id}: {_count(len(problems), 'problem')} to fix")
         _print_problems(problems, warnings)
         return ERROR
     problem = engagement_module.document_problem(engagement)
@@ -135,8 +140,8 @@ def cmd_engagement_show(args):
     else:
         _out("  testing hours  any time inside the dates")
     limits = engagement.limits
-    _out(f"  limits         {limits.requests_per_second:g} requests a second, "
-         f"{limits.max_requests_per_run:,} a run, {limits.concurrency} at a time")
+    _out(f"  limits         {limits.requests_per_second:g} a second, "
+         f"{_count(limits.max_requests_per_run, 'request')} a run, {limits.concurrency} at a time")
     _out()
     rows = [(entry.id, entry.type, entry.value, entry.environment or "-", entry.max_risk or "-")
             for entry in engagement.scope]
@@ -161,7 +166,8 @@ def cmd_engagement_activate(args):
     _out(f"{args.id} is active.")
     _out(f"  {data['attested_by']} confirmed written authorization {data['authorization']['reference']!r}")
     _out(f"  valid {data['authorization']['valid_from']} to {data['authorization']['valid_until']}")
-    _out(f"  {len(data['scope'])} scope entries, {len(data['exclusions'])} exclusions")
+    _out(f"  {_count(len(data['scope']), 'scope entry', 'scope entries')}, "
+         f"{_count(len(data['exclusions']), 'exclusion')}")
     for warning in data["warnings"]:
         _out(f"  warning: {warning}")
     _out(f"  audit entry {entry['seq']}, hash {entry['hash'][:16]}")
@@ -263,7 +269,7 @@ def cmd_run(args):
         _out(f"  not checked: {warning}")
     for note in result.notes:
         _out(f"  note: {note}")
-    _out(f"  evidence     {space.root / record['evidence_dir']} ({len(record['evidence'])} files)")
+    _out(f"  evidence     {space.root / record['evidence_dir']} ({_count(len(record['evidence']), 'file')})")
     stored = {item["id"]: item for item in findings_module.load(space.existing_engagement_dir(args.id))}
     if result.new:
         _out(f"  new findings ({len(result.new)}):")
@@ -275,6 +281,8 @@ def cmd_run(args):
         if result.status == runner.COMPLETED:
             _out("  no findings. This covers only what the profile checks; see: asec profiles show "
                  + args.profile)
+        elif result.status == runner.NOT_APPLICABLE:
+            _out("  nothing was checked, so this is not a clean result")
         else:
             _out("  no findings so far, but the run did not complete, so this is not a clean result")
     if result.status == runner.COMPLETED:
@@ -397,7 +405,7 @@ def cmd_audit_verify(args):
     directory = _workspace(args).existing_engagement_dir(args.id)
     check = audit.AuditLog(directory / audit.FILE_NAME).verify()
     if check.ok:
-        _out(f"{args.id}: {check.count} entries, chain intact")
+        _out(f"{args.id}: {_count(check.count, 'entry', 'entries')}, chain intact")
         _out(f"  head {check.head}")
         _out("  Keep this head hash somewhere else to be able to show later that nothing was cut off.")
         return OK

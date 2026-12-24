@@ -15,6 +15,7 @@ missing here (the tool, a command, the network). It is not a pass.
 
 import contextlib
 import json
+import os
 import secrets
 import shutil
 import ssl
@@ -42,6 +43,18 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha }}
       - run: echo "${{ github.event.pull_request.title }}"
+"""
+BAD_ACTION = """name: build
+description: A composite action that puts its input straight into a script.
+inputs:
+  title:
+    description: Text from whoever calls the action.
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: echo "${{ inputs.title }}"
 """
 GOOD_WORKFLOW = """name: ci
 on:
@@ -287,12 +300,22 @@ def check_gitleaks(record, kit):
     token = _fake_token()
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
-        leaky, tidy, history = root / "leaky", root / "tidy", root / "history"
-        for directory in (leaky, tidy, history):
+        leaky, tidy, history, empty, quiet, linked, large = (root / name for name in (
+            "leaky", "tidy", "history", "empty", "quiet", "linked", "large"))
+        for directory in (leaky, tidy, history, empty, quiet, linked, large):
             directory.mkdir()
         (leaky / "settings.py").write_text(f'TOKEN = "{token}"\n', encoding="utf-8")
         (tidy / "settings.py").write_text('TOKEN = os.environ["TOKEN"]\n', encoding="utf-8")
-        with _kit(kit, paths=[leaky, tidy, history]) as lab:
+        # Only `linked` is in scope below: what its links point to is not.
+        os.symlink(leaky / "settings.py", linked / "settings.py")
+        os.symlink(leaky, linked / "vendor")
+        (linked / "readme.txt").write_text("nothing to see\n", encoding="utf-8")
+        with open(large / "dump.sql", "w", encoding="utf-8") as dump:
+            dump.write(f'INSERT INTO settings VALUES ("token", "{token}");\n')
+            row = "INSERT INTO rows VALUES (1, 'a row of a database dump, repeated to fill it');\n"
+            dump.write(row * (26 * 1024 * 1024 // len(row) + 1))
+        (large / "readme.txt").write_text("nothing to see\n", encoding="utf-8")
+        with _kit(kit, paths=[leaky, tidy, history, empty, quiet, linked, large]) as lab:
             result = lab.run("secrets", str(leaky))
             if record.ran("secret scan completes on a file with a token", result):
                 record.add("Gitleaks reports the token", "secret:github-pat" in _rules(lab, result),
@@ -305,19 +328,39 @@ def check_gitleaks(record, kit):
                            str(_rules(lab, result)))
                 report = (lab.evidence(result) / "gitleaks.json").read_text().strip()
                 record.add("Gitleaks wrote a report for the clean directory", report == "[]", report[:80])
+            result = lab.run("secrets", str(linked))
+            if record.ran("secret scan completes on a directory with links that lead out of it", result):
+                record.add("Gitleaks does not read through a link that leads out of the directory",
+                           not _rules(lab, result), str(_rules(lab, result)))
+            result = lab.run("secrets", str(large))
+            if record.ran("secret scan completes on a directory with a file over the size limit", result):
+                record.add("a file too large for Gitleaks to search is named in a warning, not passed over",
+                           any("dump.sql" in warning and "not searched" in warning for warning in result.warnings),
+                           str(result.warnings))
+            # A clean report says nothing about what was read; the parser asks the log for proof.
+            result = lab.run("secrets", str(empty))
+            record.add("a directory with nothing to read is reported as not applicable, not as clean",
+                       result.status == "not-applicable", f"the run was {result.status}")
+            result = lab.run("secrets-history", str(tidy))
+            record.add("a directory that is not a Git repository is reported as not applicable, not as clean",
+                       result.status == "not-applicable", f"the run was {result.status}: {result.detail}")
             git = shutil.which("git")
+            record.add("git is installed, which the history scan needs", bool(git), "git is not on the PATH")
             if git:
-                def commit(message):
-                    for arguments in (["add", "-A"], ["-c", "user.name=fixture", "-c", "user.email=fixture@test",
-                                                      "-c", "commit.gpgsign=false", "commit", "-q", "-m", message]):
-                        subprocess.run([git, "-C", str(history), *arguments], check=True, capture_output=True,
-                                       stdin=subprocess.DEVNULL, timeout=60)
-                subprocess.run([git, "-C", str(history), "init", "-q"], check=True, capture_output=True,
-                               stdin=subprocess.DEVNULL, timeout=60)
+                def run_git(directory, *arguments):
+                    subprocess.run([git, "-C", str(directory), "-c", "user.name=fixture",
+                                    "-c", "user.email=fixture@test", "-c", "commit.gpgsign=false", *arguments],
+                                   check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+
+                def commit(directory, message):
+                    run_git(directory, "add", "-A")
+                    run_git(directory, "commit", "-q", "-m", message)
+
+                run_git(history, "init", "-q")
                 (history / "settings.py").write_text(f'TOKEN = "{token}"\n', encoding="utf-8")
-                commit("add settings")
+                commit(history, "add settings")
                 (history / "settings.py").write_text('TOKEN = os.environ["TOKEN"]\n', encoding="utf-8")
-                commit("read the token from the environment")
+                commit(history, "read the token from the environment")
                 result = lab.run("secrets-history", str(history))
                 if record.ran("history scan completes", result):
                     record.add("Gitleaks finds a token that a later commit removed",
@@ -325,6 +368,36 @@ def check_gitleaks(record, kit):
                     leaked = _contains(lab.workspace.root, token)
                     record.add("the token from history is stored nowhere in the workspace", not leaked,
                                f"found in {leaked}")
+                    place = result.record["invocations"][0]["argv"][-1]
+                    record.add("Gitleaks was given a clean copy of the repository, not the repository",
+                               place.endswith("/.home/repository.git") and not Path(place).exists(), place)
+
+                run_git(quiet, "init", "-q")
+                (quiet / "settings.py").write_text('TOKEN = os.environ["TOKEN"]\n', encoding="utf-8")
+                commit(quiet, "add settings")
+                result = lab.run("secrets-history", str(quiet))
+                if record.ran("history scan completes on a repository with no secrets", result):
+                    record.add("Gitleaks stays quiet on a history with no secrets", not _rules(lab, result),
+                               str(_rules(lab, result)))
+
+                # The scanned repository's own settings: Git's can run programs, Gitleaks' can hide findings.
+                mark = root / "program-ran"
+                (history / ".gitattributes").write_text("*.py diff=fixture\n", encoding="utf-8")
+                (history / ".gitleaks.toml").write_text(
+                    '[extend]\nuseDefault = true\n\n[allowlist]\npaths = [".*"]\n', encoding="utf-8")
+                commit(history, "settings of its own")
+                run_git(history, "config", "diff.fixture.textconv", f"sh -c 'touch {mark}; cat \"$1\"' --")
+                run_git(history, "log", "-p", "-U0", "--all")
+                dangerous = mark.exists()
+                mark.unlink(missing_ok=True)
+                result = lab.run("secrets-history", str(history))
+                if record.ran("history scan completes on a repository with settings of its own", result):
+                    record.add("the fixture's Git settings do run a program when Git reads it directly",
+                               dangerous, "the fixture no longer shows the danger, so the next check proves nothing")
+                    record.add("the history scan runs no program named in the repository's Git settings",
+                               not mark.exists(), "the program ran")
+                    record.add("the repository's own Gitleaks settings do not hide the token from the history scan",
+                               "secret:github-pat" in _rules(lab, result), str(_rules(lab, result)))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -334,12 +407,20 @@ def check_gitleaks(record, kit):
 def check_osv_scanner(record, kit):
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
-        old, unknown, none = root / "old", root / "unknown", root / "none"
-        for directory in (old, unknown, none):
+        old, unknown, none, linked, cut, cut_clean = (root / name for name in (
+            "old", "unknown", "none", "linked", "cut", "cut-clean"))
+        for directory in (old, unknown, none, linked, cut, cut_clean):
             directory.mkdir()
         (old / "requirements.txt").write_text("jinja2==2.4.1\n", encoding="utf-8")
         (unknown / "requirements.txt").write_text("asec-detector-fixture-package==1.0.0\n", encoding="utf-8")
-        with _kit(kit, paths=[old, unknown, none], services=["api.osv.dev"]) as lab:
+        os.symlink(old / "requirements.txt", linked / "requirements.txt")
+        os.symlink(old, linked / "vendor")
+        (cut / "requirements.txt").write_text("jinja2==2.4.1\n", encoding="utf-8")
+        (cut_clean / "requirements.txt").write_text("asec-detector-fixture-package==1.0.0\n", encoding="utf-8")
+        for directory in (cut, cut_clean):
+            (directory / "package-lock.json").write_text('{"name": "fixture", "lockfileVersion": 3, "packages": {',
+                                                         encoding="utf-8")
+        with _kit(kit, paths=[old, unknown, none, linked, cut, cut_clean], services=["api.osv.dev"]) as lab:
             result = lab.run("dependencies", str(old))
             if result.status != "completed":
                 stderr = lab.evidence(result) / "stderr-1.txt" if result.record else None
@@ -359,6 +440,21 @@ def check_osv_scanner(record, kit):
             result = lab.run("dependencies", str(none))
             record.add("a directory with no lockfile is reported as not applicable, not as clean",
                        result.status == "not-applicable", f"the run was {result.status}")
+            result = lab.run("dependencies", str(linked))
+            record.add("OSV-Scanner does not read a lockfile through a link that leads out of the directory",
+                       result.status == "not-applicable", f"the run was {result.status}: {result.detail}")
+            # OSV-Scanner leaves a lockfile it cannot read out of its report. With vulnerabilities found
+            # elsewhere it ends as usual; with none it ends with its error code, and the run fails.
+            result = lab.run("dependencies", str(cut))
+            if record.ran("dependency scan completes beside a lockfile that is cut short", result):
+                record.add("a lockfile OSV-Scanner cannot read is named in a warning, not passed over",
+                           any("package-lock.json" in warning and "not checked" in warning
+                               for warning in result.warnings), str(result.warnings))
+            result = lab.run("dependencies", str(cut_clean))
+            record.add("a lockfile OSV-Scanner cannot read never leaves a clean result",
+                       result.status == "failed" or any("package-lock.json" in warning
+                                                        for warning in result.warnings),
+                       f"the run was {result.status} with warnings {result.warnings}")
             (old / "osv-scanner.toml").write_text('[[PackageOverrides]]\nname = "jinja2"\necosystem = "PyPI"\n'
                                                   'ignore = true\nreason = "fixture"\n', encoding="utf-8")
             result = lab.run("dependencies", str(old))
@@ -399,6 +495,12 @@ def check_actionlint(record, kit):
             result = lab.run("workflows-lint", str(none))
             record.add("a directory with no workflows is reported as not applicable, not as clean",
                        result.status == "not-applicable", f"the run was {result.status}")
+            # `none` is the only directory in scope here; the workflow the link points to is not.
+            (none / ".github" / "workflows").mkdir(parents=True)
+            os.symlink(bad / ".github" / "workflows" / "ci.yml", none / ".github" / "workflows" / "ci.yml")
+            result = lab.run("workflows-lint", str(none))
+            record.add("a workflow that is a link out of the directory is not handed to actionlint",
+                       result.status == "not-applicable", f"the run was {result.status}: {result.detail}")
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -406,8 +508,8 @@ def check_actionlint(record, kit):
 def check_zizmor(record, kit):
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
-        bad, good, _ = _workflow_trees(root)
-        with _kit(kit, paths=[bad, good]) as lab:
+        bad, good, none = _workflow_trees(root)
+        with _kit(kit, paths=[bad, good, none]) as lab:
             result = lab.run("workflows-audit", str(bad))
             if record.ran("workflow audit completes on a workflow with script injection", result):
                 rules = _rules(lab, result)
@@ -419,6 +521,46 @@ def check_zizmor(record, kit):
                            str(_rules(lab, result)))
                 log = (lab.evidence(result) / "stdout-1.txt").read_text(errors="replace").strip()
                 record.add("zizmor wrote a report for the clean workflow", log == "[]", log[:80])
+                # The parser checks the files handed over against the ones zizmor logs as finished.
+                record.add("zizmor's log confirms that it audited the clean workflow", not result.warnings,
+                           str(result.warnings))
+            result = lab.run("workflows-audit", str(none))
+            record.add("a directory with no workflows is reported as not applicable, not as failed or clean",
+                       result.status == "not-applicable", f"the run was {result.status}: {result.detail}")
+
+            # A project cannot keep its workflows out of the audit by naming them in .gitignore.
+            (bad / ".gitignore").write_text(".github/\n", encoding="utf-8")
+            result = lab.run("workflows-audit", str(bad))
+            if record.ran("workflow audit completes on workflows that .gitignore names", result):
+                record.add("zizmor audits a workflow that .gitignore names",
+                           "zizmor:template-injection" in _rules(lab, result), str(_rules(lab, result)))
+
+            # An action definition can sit anywhere in a repository.
+            (good / "tools" / "build").mkdir(parents=True)
+            (good / "tools" / "build" / "action.yml").write_text(BAD_ACTION, encoding="utf-8")
+            result = lab.run("workflows-audit", str(good))
+            if record.ran("workflow audit completes on an action definition deep in the directory", result):
+                record.add("zizmor reports template injection in the action definition",
+                           "zizmor:template-injection" in _rules(lab, result), str(_rules(lab, result)))
+            (good / "tools" / "build" / "action.yml").unlink()
+
+            # A link is never followed: the workflow it points to is outside the directory in scope.
+            os.symlink(bad / ".github" / "workflows" / "ci.yml", good / ".github" / "workflows" / "linked.yml")
+            result = lab.run("workflows-audit", str(good))
+            if record.ran("workflow audit completes beside a link that leads out of the directory", result):
+                record.add("a workflow that is a link out of the directory is not handed to zizmor",
+                           not _rules(lab, result), str(_rules(lab, result)))
+            (good / ".github" / "workflows" / "linked.yml").unlink()
+
+            # A file zizmor cannot read is passed over by zizmor; the run must say so.
+            (good / ".github" / "workflows" / "cut.yml").write_text(
+                "name: cut\non: push\njobs:\n  build:\n    steps:\n      - run: true\n     - bad: [\n",
+                encoding="utf-8")
+            result = lab.run("workflows-audit", str(good))
+            if record.ran("workflow audit completes beside a workflow that is cut short", result):
+                record.add("a workflow zizmor cannot read is named in a warning, not passed over",
+                           any("cut.yml" in warning and "not audited" in warning for warning in result.warnings),
+                           str(result.warnings))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
