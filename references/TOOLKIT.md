@@ -96,7 +96,8 @@ storage, not to a code host.
 
 `asec` finds the workspace from `--workspace DIR`, then the environment
 variable `ASEC_WORKSPACE`, then the directory it is run in or any directory
-above that.
+above that. To run it from inside a workspace, or from anywhere else, link
+`scripts/asec` into a directory on your `PATH` under the name `asec`.
 
 Tools are installed outside both the repository and the workspace: in the
 directory named by `--tools-dir` or `ASEC_TOOLS`, otherwise
@@ -106,12 +107,16 @@ user's home directory.
 ## A first run
 
 This is a practice run against the machine `asec` is on. Nothing leaves it.
+Type the commands in the root of this repository; `ASEC_WORKSPACE` tells
+`asec` where the workspace is.
 
     scripts/asec init ~/security-workspace
-    cd ~/security-workspace
+    export ASEC_WORKSPACE="$HOME/security-workspace"
     scripts/asec engagement new --kind internal --name "Office lab" lab
 
-Edit `engagements/lab/engagement.json` as ENGAGEMENTS.md describes. For this
+Edit `~/security-workspace/engagements/lab/engagement.json` as ENGAGEMENTS.md
+describes: the time zone, and who authorized the testing, when and for which
+dates. `engagement validate` lists whatever is still missing. For this
 practice the scope is one entry: this machine, at the `active` class.
 
     "scope": [
@@ -140,7 +145,8 @@ before running anything:
 
     COMPLETED  run 20261224T041458Z-net-ports-e48f
       65 connection attempts to 1 address; 0 ports open
-      no findings. This covers only what the profile checks
+      evidence     ~/security-workspace/evidence/lab/20261224T041458Z-net-ports-e48f (1 file)
+      no findings. This covers only what the profile checks; see: asec profiles show net-ports
 
     scripts/asec findings list lab
     scripts/asec report lab

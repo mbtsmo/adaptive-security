@@ -55,7 +55,7 @@ are refused, and the refusal is written to the audit log.
 A first look, against the machine it runs on:
 
     scripts/asec init ~/security-workspace
-    cd ~/security-workspace
+    export ASEC_WORKSPACE="$HOME/security-workspace"
     scripts/asec engagement new --kind internal --name "Office lab" lab
 
 [TOOLKIT.md](references/TOOLKIT.md) continues from there. The guides:

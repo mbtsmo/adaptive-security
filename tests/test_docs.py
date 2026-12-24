@@ -1,10 +1,15 @@
 """The guides: what they name exists, their examples are valid, and their commands are ones asec has."""
 
 import contextlib
+import datetime
 import io
 import json
+import os
 import re
 import shlex
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -183,6 +188,98 @@ class TheFiguresInTheGuides(unittest.TestCase):
                 said = text_of(ROOT / "references" / guide).replace("\n", " ")
                 self.assertRegex(said, r"`http-headers` and `dns-email` fit")
                 self.assertRegex(said, r"about 60\s+requests")
+
+
+class TheFirstRunInTheGuide(unittest.TestCase):
+    """A new reader types what TOOLKIT.md shows under "A first run". It has to work as it is written."""
+
+    TYPED = re.compile(r"^ {4}((?:scripts/asec|export|cd) .+)$")
+    RUN_ID = re.compile(r"\d{8}T\d{6}Z-[a-z-]+-[0-9a-f]{4}")
+
+    @staticmethod
+    def typed(text):
+        return [match.group(1) for line in text.splitlines() if (match := TheFirstRunInTheGuide.TYPED.match(line))]
+
+    def section(self):
+        guide = text_of(ROOT / "references" / "TOOLKIT.md")
+        # Up to the tools that are fetched from their upstreams, which a test does not do.
+        return guide.split("\n## A first run\n")[1].split("\n## ")[0].split("    scripts/asec tools install")[0]
+
+    def test_the_readme_starts_the_same_way(self):
+        readme = text_of(ROOT / "README.md")
+        first_look = readme.split("A first look, against the machine it runs on:")[1].split("[TOOLKIT.md]")[0]
+        self.assertEqual(self.typed(first_look), self.typed(self.section())[:3])
+
+    def steps(self):
+        """The section as (what is typed, what the guide shows it printing), with the edit of the file between."""
+        steps, snippet, in_snippet = [], [], False
+        for line in self.section().splitlines():
+            if self.TYPED.match(line):
+                steps.append([self.TYPED.match(line).group(1), []])
+            elif line.startswith('    "scope": ['):
+                in_snippet = True
+            if in_snippet:
+                snippet.append(line)
+                in_snippet = line != "    ]"
+            elif line.startswith("    ") and not self.TYPED.match(line) and steps:
+                steps[-1][1].append(line)
+            elif not line.strip() and steps and steps[-1][1]:
+                steps[-1][1].append("")                                   # a gap between two parts of what is shown
+        return steps, json.loads("{" + "\n".join(snippet) + "}")["scope"]
+
+    def fill_in(self, path, scope):
+        """What the guide tells the reader to write into the draft."""
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        day = datetime.timedelta(days=1)
+        draft = json.loads(path.read_text(encoding="utf-8"))
+        draft["timezone"] = "UTC"
+        draft["authorization"].update(reference="PRACTICE-1", authorized_by="A Person", signed_on=str(today - day),
+                                      valid_from=str(today - day), valid_until=str(today + day))
+        draft["scope"] = scope
+        path.write_text(json.dumps(draft, indent=2), encoding="utf-8")
+
+    def squeeze(self, text):
+        return " ".join(re.sub(r"\d+ ports? open", "N open", self.RUN_ID.sub("RUN", text)).split())
+
+    def test_it_works_when_typed_as_shown(self):
+        steps, scope = self.steps()
+        self.assertEqual([typed.split()[1] for typed, _ in steps if typed.startswith("scripts/asec")],
+                         ["init", "engagement", "engagement", "engagement", "scope", "run", "findings", "report",
+                          "audit"])
+        expected_exit = {"scope": 3}                                      # the guide shows that one being refused
+        with tempfile.TemporaryDirectory() as home:
+            env = {"HOME": home, "PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8"}
+            cwd, edited = ROOT, False
+
+            def expand(word):
+                word = word.replace("$HOME", home)
+                return home + word[1:] if word == "~" or word.startswith("~/") else word
+
+            for typed, shown in steps:
+                words = [expand(word) for word in shlex.split(typed)]
+                if words[0] == "cd":
+                    cwd = Path(words[1])
+                    continue
+                if words[0] == "export":
+                    name, value = words[1].split("=", 1)
+                    env[name] = value
+                    continue
+                if words[1:3] == ["engagement", "validate"] and not edited:
+                    self.fill_in(Path(home, "security-workspace", "engagements", "lab", "engagement.json"), scope)
+                    edited = True
+                with self.subTest(typed=typed):
+                    self.assertTrue((cwd / words[0]).is_file(),
+                                    f"the guide has the reader type {words[0]} in {cwd}, where it does not exist")
+                    done = subprocess.run([sys.executable, "-B", str(cwd / words[0]), *words[1:]], cwd=cwd, env=env,
+                                          capture_output=True, text=True, timeout=120, check=False)
+                    printed = self.squeeze((done.stdout + done.stderr).replace(home, "~"))
+                    self.assertEqual(done.returncode, expected_exit.get(words[1], 0), printed)
+                    for part in "\n".join(shown).split("\n\n"):
+                        wanted = self.squeeze(part)
+                        if "N open" in wanted and "; 0 ports open" not in done.stdout:
+                            wanted = wanted.split("N open")[0]            # something listens here; the rest differs
+                        self.assertIn(wanted, printed, "the guide shows output that asec does not print")
+            self.assertTrue(edited, "the guide never checks the file it has the reader edit")
 
 
 if __name__ == "__main__":

@@ -39,7 +39,9 @@ is first. `asec --version` gives the toolkit's version.
   week.
 - SECURITY.md, CONTRIBUTING.md, a pull-request template and this file.
 - Tests for all of the above, including tests that hold the guides to the
-  program: every command a guide shows is one `asec` accepts.
+  program: every command a guide shows is one `asec` accepts, and the first
+  run in TOOLKIT.md is typed out as written and compared with what `asec`
+  prints.
 
 ### Changed
 
