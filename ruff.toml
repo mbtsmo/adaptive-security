@@ -1,0 +1,14 @@
+# Lint settings for the toolkit's own Python. Run: ruff check .
+line-length = 120
+target-version = "py311"
+extend-exclude = ["references/upstream"]
+
+[lint]
+select = ["E", "F", "W", "B", "UP", "SIM", "PLE", "PLW", "RUF"]
+ignore = [
+    "SIM117",  # nested with-statements read more clearly in several tests
+    "UP017",   # datetime.timezone.utc also works on the older Pythons the sync script may meet
+]
+
+[lint.per-file-ignores]
+"tests/*" = ["E402"]  # tests put the repository root on sys.path before importing asec

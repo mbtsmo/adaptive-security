@@ -160,7 +160,7 @@ def http_get(url, limit):
 
 def git(cwd, *args):
     result = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, timeout=600,
+        ["git", *args], cwd=cwd, capture_output=True, timeout=600, check=False,
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"},
     )
     if result.returncode != 0:
@@ -256,7 +256,7 @@ def fetch_public(src):
         try:
             content = git(repo, "show", f"HEAD:{src['path']}")
         except SyncError:
-            raise SyncError(f"public: {src['path']} is absent at upstream HEAD; it may have moved")
+            raise SyncError(f"public: {src['path']} is absent at upstream HEAD; it may have moved") from None
         licence = git(repo, "show", f"HEAD:{src['license_path']}")
     licence_text = licence.decode("utf-8", errors="replace")
     if not all(marker in licence_text for marker in MIT_MARKERS):

@@ -15,7 +15,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 
-import upstream_sync as u  # noqa: E402
+import upstream_sync as u
 
 BODY = f"{u.START} of the changes.\n\nDIFF:\n!`git diff origin/HEAD...`\n\n{u.LAST_STEP}\n\n{u.END}"
 
@@ -88,7 +88,7 @@ class MarkdownSummary(unittest.TestCase):
         opening = next(i for i, line in enumerate(lines) if re.fullmatch(r"`{3,}\w*", line))
         fence = re.match(r"`+", lines[opening]).group(0)
         closers = [i for i, line in enumerate(lines[opening + 1:], opening + 1)
-                   if re.fullmatch(r" {0,3}`{%d,}\s*" % len(fence), line)]
+                   if re.fullmatch(rf" {{0,3}}`{{{len(fence)},}}\s*", line)]
         self.assertEqual(len(closers), 1, "text inside the block closes it early")
         self.assertEqual(lines[closers[0]], fence)
         return lines[opening + 1:closers[0]]
@@ -206,7 +206,7 @@ class LockHandling(unittest.TestCase):
         fetched = {"commit": "b" * 40, "content": b"changed upstream " + BODY.encode(), "licence": self.licence}
         with mock.patch.object(u, "fetch_public", return_value=fetched), \
                 mock.patch.object(u, "fetch_builtin_binary", side_effect=u.SyncError("registry unreachable")):
-            code, out, err = run_main("check", "--apply")
+            code, _, err = run_main("check", "--apply")
         self.assertEqual(code, 1)  # never "unchanged", and never a half-applied update
         self.assertIn("registry unreachable", err)
         self.assertEqual(self.vendored.read_text(), BODY)
@@ -298,7 +298,7 @@ class LockHandling(unittest.TestCase):
     def test_proposal_changing_only_the_upstream_state_is_accepted(self):
         base = self.proposal(builtin__version="2.0.0", builtin__body_sha256="1" * 64,
                              builtin__matches_public=False, builtin__retrieved="2026-03-01")
-        code, out, err = run_main("verify", "--base", str(base))
+        code, _, err = run_main("verify", "--base", str(base))
         self.assertEqual((code, err), (0, ""))
 
     def test_proposal_redirecting_the_upstream_source_is_refused(self):

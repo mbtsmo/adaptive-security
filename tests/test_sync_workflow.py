@@ -126,7 +126,7 @@ class SyncWorkflowSteps(unittest.TestCase):
             "GITHUB_REPOSITORY": "owner/repo", "GIT_CONFIG_GLOBAL": os.devnull,
         }
         result = subprocess.run(["bash", "-c", step_script("Open or update the proposal")], cwd=work, env=env,
-                                capture_output=True, text=True)
+                                capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return fingerprint, result.stdout
 
@@ -204,7 +204,7 @@ class SyncWorkflowSteps(unittest.TestCase):
             "GITHUB_SERVER_URL": "https://github.example", "GITHUB_REPOSITORY": "owner/repo", "GITHUB_RUN_ID": "1",
         }
         result = subprocess.run(["bash", "-c", step_script("Open, update or close the failure issue")],
-                                cwd=self.tmp, env=env, capture_output=True, text=True)
+                                cwd=self.tmp, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return [c for c in self.calls() if not c.startswith("issue list")]
 
