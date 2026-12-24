@@ -67,6 +67,17 @@ needs the owner's approval.
     scripts/asec scope check <engagement> web-exposure www.example.com   # what would happen
     scripts/asec run <engagement> web-exposure www.example.com
 
+A new engagement's limits are one request a second and 100 requests a run.
+`http-headers` and `dns-email` fit inside them. `tls-certificate` does not:
+testssl.sh makes about 60 requests to each address the name resolves to, at
+up to 5 a second, and cannot be slowed. The guard refuses it until the owner
+has approved limits that cover it for that scope entry, for example for a
+name that resolves to two addresses:
+
+    "limits": {"requests_per_second": 5, "max_requests_per_run": 200}
+
+`scope check` names the limit a run would break before anything is sent.
+
 The two Nuclei profiles are not light. Measured on 2026-12-24 against a local
 fixture, `web-exposure` ran 1,121 templates and about 3,200 requests, and
 `web-known-exploited` ran 381 templates and about 1,800 requests, many of them

@@ -8,7 +8,7 @@ import shlex
 import unittest
 from pathlib import Path
 
-from asec import cli, engagement, registry
+from asec import catalogue, cli, engagement, registry, report
 
 ROOT = Path(__file__).resolve().parent.parent
 GUIDES = sorted(path for path in [*ROOT.glob("*.md"), *ROOT.glob("references/*.md"), *ROOT.glob(".github/*.md")]
@@ -110,6 +110,79 @@ class TheExamplesInTheGuides(unittest.TestCase):
         for profile in registry.load().profiles:
             with self.subTest(profile=profile):
                 self.assertIn(f"`{profile}`", written, f"no guide but the generated TOOLS.md mentions {profile}")
+
+
+class WhereTheVendoredCopyCameFrom(unittest.TestCase):
+    def test_the_review_guide_links_to_the_commit_the_lock_records(self):
+        lock = json.loads(text_of(ROOT / "references" / "upstream" / "sources.json"))["sources"]["public"]
+        linked = set(re.findall(rf"https://github\.com/{re.escape(lock['repository'])}/blob/([0-9a-f]{{40}})/",
+                                text_of(ROOT / "references" / "SECURITY-REVIEW.md")))
+        self.assertEqual(linked, {lock["commit"]},
+                         "SECURITY-REVIEW.md links to the vendored command at a commit other than the one in "
+                         "sources.json. When adopting an upstream update, move the links under Provenance "
+                         "(Upstream tracking, step 3).")
+
+
+class TheFiguresInTheGuides(unittest.TestCase):
+    """A figure a guide states is computed here from the program, so that changing one shows up in the other."""
+
+    def setUp(self):
+        self.tools = registry.load()
+        self.profiles = self.tools.profiles
+
+    def test_the_number_of_domains_the_profiles_inform_is_the_real_one(self):
+        rows = catalogue.coverage(self.tools, report.domain_names())
+        real = (sum(1 for _, profiles in rows if profiles), len(rows))
+        stated = []
+        for path in GUIDES:
+            for informed, total in re.findall(r"(\d+) of the (\d+)\s+(?:coverage\s+)?domains",
+                                              text_of(path).replace("\n", " ")):
+                stated.append((path.name, (int(informed), int(total))))
+        self.assertGreaterEqual(len(stated), 2, "the guides no longer say how much the profiles cover")
+        for name, figures in stated:
+            with self.subTest(guide=name):
+                self.assertEqual(figures, real)
+
+    def test_a_name_that_looks_like_a_profile_is_one(self):
+        # A guide that names a profile which was renamed or removed sends its reader to nothing.
+        known = set(self.profiles) | set(self.tools.tools)
+        families = {profile.split("-")[0] for profile in self.profiles}
+        for path in GUIDES:
+            for name in sorted(set(re.findall(r"`([a-z][a-z0-9]*(?:-[a-z0-9]+)+)`", text_of(path)))):
+                if name.split("-")[0] in families:
+                    with self.subTest(guide=path.name, name=name):
+                        self.assertIn(name, known)
+
+    def test_the_readme_lists_every_profile_and_no_other(self):
+        table = re.search(r"\| For \| Profiles \| Tools \|\n(?:\|.*\n)+", text_of(ROOT / "README.md"))
+        self.assertIsNotNone(table, "the README's table of profiles is gone")
+        listed = re.findall(r"`([a-z][a-z0-9-]*)`", table.group(0))
+        self.assertEqual(sorted(listed), sorted(self.profiles))
+
+    def test_the_limits_the_guides_quote_are_the_program_s(self):
+        # ENGAGEMENTS.md, OPERATIONS.md and DYNAMIC-TESTING.md state a new engagement's limits, and
+        # which profiles fit inside them. If this fails, those three guides need the new figures.
+        self.assertEqual(engagement.DEFAULT_LIMITS,
+                         {"requests_per_second": 1.0, "max_requests_per_run": 100, "concurrency": 1})
+
+        def fits(profile):
+            requests = profile.requests
+            return (requests.get("estimate", 0) <= engagement.DEFAULT_LIMITS["max_requests_per_run"]
+                    and requests.get("peak_rate", 0) <= engagement.DEFAULT_LIMITS["requests_per_second"]
+                    and "per_host" not in requests)
+
+        quiet = {name for name, profile in self.profiles.items() if profile.risk in ("passive", "safe")
+                 and profile.layer != "code"}
+        self.assertEqual({name for name in quiet if fits(self.profiles[name])}, {"http-headers", "dns-email"})
+        self.assertEqual(quiet - {"http-headers", "dns-email"}, {"tls-certificate", "ssh-audit"})
+        self.assertEqual(self.profiles["tls-certificate"].requests,
+                         {"mode": "estimate", "estimate": 60, "peak_rate": 5})
+        self.assertEqual(self.profiles["ssh-audit"].requests["peak_rate"], 5)
+        for guide in ("OPERATIONS.md", "DYNAMIC-TESTING.md"):
+            with self.subTest(guide=guide):
+                said = text_of(ROOT / "references" / guide).replace("\n", " ")
+                self.assertRegex(said, r"`http-headers` and `dns-email` fit")
+                self.assertRegex(said, r"about 60\s+requests")
 
 
 if __name__ == "__main__":

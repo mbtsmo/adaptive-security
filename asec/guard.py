@@ -445,10 +445,11 @@ def _budget(profile, limits, decision, time_limit, rate):
             hosts = sum(1 if target.network is None else target.network.num_addresses
                         for target in decision.targets)
             if per_host * hosts > budget:
+                spread = "to one address" if hosts == 1 else (
+                    f"to each of {hosts:,} addresses ({per_host * hosts:,} in all)")
                 reasons.append(
-                    f"the profile {profile.id} sends up to about {per_host:,} probes to each of {hosts:,} "
-                    f"addresses ({per_host * hosts:,} in all); the approved budget is {budget:,} a run "
-                    "(limits.max_requests_per_run)")
+                    f"the profile {profile.id} sends up to about {per_host:,} probes {spread}; "
+                    f"the approved budget is {budget:,} a run (limits.max_requests_per_run)")
         elif not requests.get("counts"):
             # Nothing bounds how many requests the tool makes except how long it runs at this rate.
             time_limit = min(time_limit, budget / decision.rate)

@@ -356,6 +356,9 @@ class TimeAndState(GuardCase):
         self.refused(heavy, "198.51.100.0/24", "about 500 probes to each of 256 addresses", "128,000 in all",
                      "budget is 100,000 a run")
         self.allowed(heavy, "198.51.100.0/25")                      # 128 x 500 = 64,000
+        costly = profile("costly-sweep", **PORT_SCAN, timeout_seconds=7200,
+                         requests={"mode": "rate", "default_rate": 10, "per_host": 200000})
+        self.refused(costly, "198.51.100.7", "about 200,000 probes to one address; the approved budget")
         production = self.allowed(sweep, "203.0.113.8/29")          # 8 x 200 = 1,600 of 2,000
         self.assertEqual(production.rate, 2.0)
 
