@@ -33,6 +33,8 @@ STATE_TEXT = {
     MANUAL: "Needs a person",
 }
 FORMATS = ("md", "html")
+_COMMIT = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?\Z")
+COMMIT_SHOWN = 12                           # characters of a commit id shown in a table; the run record has all of it
 
 
 class ReportError(AsecError):
@@ -135,6 +137,7 @@ def collect(space, engagement_id, *, tools=None, now=None):
                   "started": record["started"], "finished": record["finished"],
                   "tool": record["tool"], "pin": record["pin"], "risk": record["risk"],
                   "warnings": list(record.get("warnings") or []), "notes": list(record.get("notes") or []),
+                  "commit": _commit(record),
                   "findings": len(record["findings"]["new"]) + len(record["findings"]["again"])}
                  for record in runs],
         "findings": findings,
@@ -153,6 +156,18 @@ _MARKDOWN_SPECIAL = re.compile(r"([\\`*_{}\[\]()#+!|<>~])")
 
 def count(number, noun, plural=None):
     return f"{number:,} {noun if number == 1 else plural or noun + 's'}"
+
+
+def _commit(record):
+    """The commit a run of code names, or None. A run record is a file, so what it holds is checked."""
+    source = record.get("source")
+    commit = source.get("commit") if isinstance(source, dict) else None
+    return commit if isinstance(commit, str) and _COMMIT.match(commit) else None
+
+
+def _at_commit(run, shape):
+    """" at commit <the start of its id>" for a run that names one, with the id put into `shape`."""
+    return " at commit " + shape.format(run["commit"][:COMMIT_SHOWN]) if run.get("commit") else ""
 
 
 def md(value):
@@ -298,7 +313,8 @@ def markdown(data, *, include_closed=False):
     lines += ["", "## Runs", ""]
     if data["runs"]:
         lines += _md_table(("Run", "Profile", "Target", "Result", "Tool", "Findings", "Not checked"),
-                           [(f"`{run['id']}`", f"`{run['profile']}`", md(run["target"]), run["status"],
+                           [(f"`{run['id']}`", f"`{run['profile']}`", md(run["target"]) + _at_commit(run, "`{}`"),
+                             run["status"],
                              f"{md(run['tool'])} {md(run['pin'])}", run["findings"], len(run["warnings"]) or "-")
                             for run in data["runs"]])
     else:
@@ -539,7 +555,7 @@ def page(data, *, include_closed=False):
         section.append(_html_table(
             "Runs", ("Run", "Profile", "Target", "Result", "Tool", "Findings", "Not checked"),
             [(f'<span class="mono">{esc(run["id"])}</span>', f"<code>{esc(run['profile'])}</code>",
-              f'<span class="mono">{esc(run["target"])}</span>',
+              f'<span class="mono">{esc(run["target"])}</span>' + _at_commit(run, '<span class="mono">{}</span>'),
               _chip(RUN_GLYPH.get(run["status"], "none"), run["status"]),
               f"{esc(run['tool'])} {esc(run['pin'])}", esc(run["findings"]), esc(len(run["warnings"]) or "-"))
              for run in data["runs"]], numeric=(5, 6)))

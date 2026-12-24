@@ -26,6 +26,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -48,6 +49,8 @@ MAX_FILES = 2000
 # many, read from no more than this many bytes of reflog, and copied in no more than this many requests.
 MAX_REFLOG_COMMITS = 5000
 MAX_REFLOG_BYTES = 32 * 1024 * 1024
+MAX_HEAD_BYTES = 1024                       # HEAD and a ref each hold one short line
+MAX_PACKED_REFS_BYTES = 32 * 1024 * 1024
 MAX_REFLOG_REQUESTS = 200
 REFLOG_BATCH = 1000
 # How a history scanner is to list commits: every commit that any ref leads to. These are the
@@ -393,6 +396,64 @@ def _git_directory(top):
                 return None, (f"{os.path.relpath(path, top)} is a link that leads out of the directory, so "
                               "part of its history is kept somewhere else")
     return store, None
+
+
+def _small_file(store, *parts, limit):
+    """The text of a file in the Git directory `store`, or None.
+
+    None for a file that is missing, is larger than `limit`, is not a regular
+    file, or is reached through a link that leads out of `store`.
+    """
+    path = os.path.join(store, *parts)
+    try:
+        if not (os.path.realpath(path) + os.sep).startswith(os.path.realpath(store) + os.sep):
+            return None
+        # Opened without waiting and without following a last link, then checked by what was opened:
+        # a named pipe put in the file's place would otherwise hold the run for ever.
+        opened = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(opened, "rb") as handle:
+            status = os.fstat(handle.fileno())
+            if not stat.S_ISREG(status.st_mode) or status.st_size > limit:
+                return None
+            return handle.read(limit).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def source_of(top):
+    """Which commit the repository at `top` had checked out: {"commit": id, "ref": name or None}, or None.
+
+    Read from the repository's own files; Git is not run, because the directory
+    can be anyone's. None when `top` is not the top of a repository that keeps
+    its history there, when the branch has no commit yet, and when the refs are
+    kept in a format this does not read. Files changed since that commit are
+    scanned as they are, and nothing here says whether there were any.
+    """
+    top = os.path.realpath(top)
+    store = os.path.join(top, ".git")
+    if os.path.islink(store) or not os.path.isdir(store):
+        if not (os.path.isfile(os.path.join(top, "HEAD")) and os.path.isdir(os.path.join(top, "objects"))):
+            return None
+        store = top                                            # a bare repository
+    if os.path.lexists(os.path.join(store, "commondir")):
+        return None                                            # a linked worktree keeps its refs elsewhere
+    head = (_small_file(store, "HEAD", limit=MAX_HEAD_BYTES) or "").strip()
+    if _OBJECT_ID.match(head):
+        return {"commit": head, "ref": None}                   # no branch is checked out
+    ref = head[len("ref: "):].strip() if head.startswith("ref: ") else ""
+    parts = ref.split("/")
+    odd = any(ord(char) < 0x21 or ord(char) == 0x7F or char == "\\" for char in ref)
+    if parts[0] != "refs" or len(parts) < 2 or len(ref) > 255 or odd or any(part in ("", ".", "..") for part in parts):
+        return None
+    shown = findings_module.clean(ref, 255)                    # a branch name is whatever its author typed
+    loose = (_small_file(store, *parts, limit=MAX_HEAD_BYTES) or "").strip()
+    if _OBJECT_ID.match(loose):
+        return {"commit": loose, "ref": shown}
+    for line in (_small_file(store, "packed-refs", limit=MAX_PACKED_REFS_BYTES) or "").splitlines():
+        commit, _, name = line.partition(" ")
+        if name.strip() == ref and _OBJECT_ID.match(commit):
+            return {"commit": commit, "ref": shown}
+    return None
 
 
 def _ref_names(store):
@@ -804,6 +865,8 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
         out = workspace.evidence_dir(decision.engagement, run_id)
         home = out / ".home"
         target = parse_path(decision.target) if profile.layer == "code" else parse_target(decision.target)
+        # For a scan of code: the commit that was checked out when the run began, where the files say.
+        source = source_of(target.path) if profile.layer == "code" and os.path.isdir(target.path) else None
         deadline = time.monotonic() + decision.time_limit
 
         cancelled = []
@@ -873,7 +936,7 @@ def run(workspace, engagement_id, profile_id, requested, *, rate=None, options=N
             "finished": timeutil.iso(finished), "status": status, "detail": detail,
             "warnings": [findings_module.clean(item, 400) for item in warnings][:50],
             "notes": [findings_module.clean(item, 400) for item in notes][:20],
-            "decision": decision.record(), "options": options,
+            "decision": decision.record(), "options": options, "source": source,
             "invocations": [{key: value for key, value in item.items() if key != "stdout"}
                             for item in invocations],
             "evidence_dir": str(out.relative_to(workspace.root)), "evidence": evidence,

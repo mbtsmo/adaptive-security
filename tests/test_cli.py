@@ -120,6 +120,27 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(code, cli.ERROR)
         self.assertIn("matches 2 runs", err)
 
+    def test_a_run_of_a_repository_shows_the_commit_it_was_at(self):
+        # The files a repository names its commit in, written by hand: Git is not needed to read them.
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        (self.code / ".git" / "refs" / "heads").mkdir(parents=True)
+        (self.code / ".git" / "objects").mkdir()
+        (self.code / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+        (self.code / ".git" / "refs" / "heads" / "main").write_text(commit + "\n", encoding="utf-8")
+        self.run_scan("fake-quiet")
+        run_id = self.asec("runs", "list", "lab")[1].strip().splitlines()[-1].split()[0]
+        out = self.asec("runs", "show", "lab", run_id)[1]
+        self.assertIn(f"  source    commit {commit} (refs/heads/main) when the run began", out)
+        (self.code / ".git" / "HEAD").write_text(commit + "\n", encoding="utf-8")
+        self.run_scan("fake-quiet")
+        newest = self.asec("runs", "list", "lab")[1].strip().splitlines()[2].split()[0]
+        self.assertIn(f"commit {commit} (no branch checked out)", self.asec("runs", "show", "lab", newest)[1])
+
+    def test_a_run_of_a_plain_directory_shows_no_commit(self):
+        self.run_scan("fake-quiet")
+        run_id = self.asec("runs", "list", "lab")[1].strip().splitlines()[-1].split()[0]
+        self.assertNotIn("source", self.asec("runs", "show", "lab", run_id)[1])
+
     def test_decisions_about_findings_follow_the_rules(self):
         self.run_scan()
         finding = self.finding_id()

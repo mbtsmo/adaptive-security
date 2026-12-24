@@ -89,8 +89,10 @@ Where scans go through `asec` (TOOLKIT.md), these controls are built in:
 - An installed tool is compared with its pin before every run, and a tool
   that changed is not run.
 - The run record holds the tool and pin, the target, the guard's decision,
-  the times and the hash of each evidence file. It does not hold the commit a
-  scanned directory was at: note that in the programme's run record.
+  the times and the hash of each evidence file. For a scan of code it also
+  holds the commit that was checked out when the run began, where the
+  directory is the top of a Git repository. It cannot tell whether files had
+  been changed since that commit: note that in the programme's run record.
 - `scripts/asec tools check` runs each tool against a known-bad and a clean
   fixture on this machine, with a control that shows the clean result came
   from reaching the fixture.

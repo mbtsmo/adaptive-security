@@ -339,6 +339,16 @@ commit messages and the names and email addresses of the people who made the
 commits, and a dependency report lists everything the project is built from.
 Keep them as private as the code.
 
+Each run record names the commit that was checked out when the run began,
+so a result can be tied to a state of the code. `scripts/asec runs show`
+prints it, the dashboard shows it with the run, and a report shows its first
+twelve characters beside the target. It is read from the repository's own
+files, without running Git,
+and only where the scanned directory is the top of a repository that keeps
+its history there. The profiles that read files scan them as they are on
+disk: changes that were not committed are scanned too, and the record does
+not say whether there were any. Scan a clean checkout where that matters.
+
 ## Acceptance cases
 
 - A token carries a `gitleaks:allow` comment: it is reported as a lead.

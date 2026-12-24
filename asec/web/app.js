@@ -615,6 +615,8 @@
         el("div", { class: "row" }, chip(RUN_GLYPH[record.status] || "none", record.status), chip("none", record.risk)),
         facts([["Profile", [record.profile, "with", record.tool, record.pin].filter(Boolean).join(" ")], ["Target", mono(record.target)],
           ["Scope entry", `${record.entry} (${record.environment || "local directory"})`],
+          ["Commit", record.source && typeof record.source.commit === "string"
+            ? mono(record.source.commit + (typeof record.source.ref === "string" ? ` (${record.source.ref})` : " (no branch checked out)")) : null],
           ["When", `${when(record.started)} to ${when(record.finished)}`], ["By", record.actor], ["Detail", record.detail],
           ["Findings", `${record.findings.new.length} new, ${record.findings.again.length} seen again`],
           ["Evidence", `${plural(record.evidence.length, "file")} in ${record.evidence_dir}`]]),

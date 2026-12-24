@@ -313,6 +313,11 @@ def cmd_runs_show(args):
     _out(f"{record['id']}  {record['status']}")
     _out(f"  profile   {record['profile']} ({record['risk']}) with {record['tool']} {record['pin']}")
     _out(f"  target    {record['target']}  [{record['entry']}, {record['environment'] or 'local directory'}]")
+    source = record.get("source")
+    if isinstance(source, dict) and source.get("commit"):
+        _out(f"  source    commit {source['commit']}"
+             + (f" ({source['ref']})" if source.get("ref") else " (no branch checked out)")
+             + " when the run began; files changed since that commit were scanned as they were")
     _out(f"  when      {record['started']} to {record['finished']}, by {record['actor']}")
     if record["detail"]:
         _out(f"  detail    {record['detail']}")

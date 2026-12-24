@@ -762,5 +762,139 @@ class GitDirectories(unittest.TestCase):
                 self.assertIn("partial clone", why)
 
 
+class TheCommitThatWasScanned(CleanCopyCase):
+    """A run of a code profile records which commit was checked out, read from the repository's files."""
+
+    def head(self, top):
+        return git(top, "rev-parse", "HEAD").stdout.strip()
+
+    def test_a_branch_a_packed_branch_and_no_branch(self):
+        top = self.repository()
+        self.assertEqual(runner.source_of(str(top)), {"commit": self.head(top), "ref": "refs/heads/main"})
+        git(top, "pack-refs", "--all")
+        self.assertFalse((top / ".git" / "refs" / "heads" / "main").exists())
+        self.assertEqual(runner.source_of(str(top)), {"commit": self.head(top), "ref": "refs/heads/main"})
+        git(top, "checkout", "-q", "--detach", "HEAD~1")
+        self.assertEqual(runner.source_of(str(top)), {"commit": self.head(top), "ref": None})
+
+    def test_a_bare_repository(self):
+        top = self.repository()
+        git(self.code, "clone", "-q", "--bare", str(top), "bare.git")
+        self.assertEqual(runner.source_of(str(self.code / "bare.git")),
+                         {"commit": self.head(top), "ref": "refs/heads/main"})
+
+    def test_where_there_is_no_commit_to_name_nothing_is_recorded(self):
+        empty = self.code / "empty"
+        empty.mkdir()
+        git(empty, "init", "-q")
+        self.assertIsNone(runner.source_of(str(empty)))                      # a branch with no commit yet
+        top = self.repository()
+        (top / "inner").mkdir()
+        self.assertIsNone(runner.source_of(str(top / "inner")))              # not the top of the repository
+        git(top, "worktree", "add", "-q", str(self.code / "linked"))
+        self.assertIsNone(runner.source_of(str(self.code / "linked")))       # its refs are kept in the main clone
+        self.assertIsNone(runner.source_of(str(self.outside)))
+
+    def test_the_run_record_holds_it(self):
+        top = self.repository()
+        result = self.scan(top)
+        self.assertEqual(result.status, "completed", result.detail)
+        self.assertEqual(result.record["source"], {"commit": self.head(top), "ref": "refs/heads/main"})
+        (top / "inner").mkdir()
+        self.assertIsNone(self.lab.run("fake-nothing", str(top / "inner")).record["source"])
+
+
+class TheCommitIsReadWithCare(unittest.TestCase):
+    """The files that name the commit belong to whoever made the repository."""
+
+    ID, OTHER = "a" * 40, "b" * 40
+
+    def setUp(self):
+        self._temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temporary.cleanup)
+        self.root = Path(self._temporary.name).resolve()
+        self.top, self.outside = self.root / "top", self.root / "outside"
+        (self.top / ".git" / "refs" / "heads").mkdir(parents=True)
+        (self.top / ".git" / "objects").mkdir()
+        self.outside.mkdir()
+        self.write("refs/heads/main", self.ID + "\n")
+
+    def write(self, name, text):
+        path = self.top / ".git" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def source(self, head):
+        self.write("HEAD", head)
+        return runner.source_of(str(self.top))
+
+    def test_the_plain_case(self):
+        self.assertEqual(self.source("ref: refs/heads/main\n"), {"commit": self.ID, "ref": "refs/heads/main"})
+        self.assertEqual(self.source("c" * 64 + "\n"), {"commit": "c" * 64, "ref": None})   # a SHA-256 repository
+
+    def test_a_ref_name_cannot_lead_out_of_the_repository(self):
+        (self.outside / "main").write_text(self.OTHER + "\n", encoding="utf-8")
+        (self.root / "refs").mkdir()
+        (self.root / "refs" / "x").write_text(self.OTHER + "\n", encoding="utf-8")
+        for head in ("ref: refs/../../outside/main", "ref: ../outside/main", f"ref: {self.outside}/main",
+                     "ref: refs/heads/../../../../outside/main", "ref: refs//heads/main", "ref: refs", "ref: ",
+                     "ref: refs\\heads\\main", "ref: refs/heads/ma in", "ref: refs/" + "x" * 300, "main", ""):
+            with self.subTest(head=head):
+                self.assertIsNone(self.source(head + "\n"))
+
+    def test_a_link_out_of_the_repository_is_not_read_through(self):
+        (self.outside / "main").write_text(self.OTHER + "\n", encoding="utf-8")
+        os.symlink(self.outside, self.top / ".git" / "refs" / "remote")
+        self.assertIsNone(self.source("ref: refs/remote/main\n"))
+        (self.top / ".git" / "refs" / "heads" / "main").unlink()
+        os.symlink(self.outside / "main", self.top / ".git" / "refs" / "heads" / "main")
+        self.assertIsNone(self.source("ref: refs/heads/main\n"))
+        (self.outside / "HEAD").write_text(self.OTHER + "\n", encoding="utf-8")
+        (self.top / ".git" / "HEAD").unlink()
+        os.symlink(self.outside / "HEAD", self.top / ".git" / "HEAD")
+        self.assertIsNone(runner.source_of(str(self.top)))
+
+    def test_a_link_inside_the_repository_is_not_the_last_step_either(self):
+        self.write("refs/heads/real", self.ID + "\n")
+        os.symlink(self.top / ".git" / "refs" / "heads" / "real", self.top / ".git" / "refs" / "heads" / "alias")
+        self.assertIsNone(self.source("ref: refs/heads/alias\n"))
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "this system has no named pipes")
+    def test_a_named_pipe_does_not_hold_the_run(self):
+        (self.top / ".git" / "HEAD").unlink(missing_ok=True)
+        os.mkfifo(self.top / ".git" / "HEAD")
+        answer = []
+        reader = threading.Thread(target=lambda: answer.append(runner.source_of(str(self.top))), daemon=True)
+        reader.start()
+        reader.join(10)
+        self.assertEqual(answer, [None], "reading HEAD waited on a named pipe")
+
+    def test_files_that_are_too_large_or_hold_something_else_are_not_believed(self):
+        self.assertIsNone(self.source("ref: refs/heads/main" + " " * 2000 + "\n"))
+        self.write("refs/heads/main", "not a commit\n")
+        self.assertIsNone(self.source("ref: refs/heads/main\n"))
+        self.write("packed-refs", f"# pack-refs with: peeled\n{self.OTHER} refs/heads/main\n^{self.ID}\n")
+        self.assertEqual(self.source("ref: refs/heads/main\n"), {"commit": self.OTHER, "ref": "refs/heads/main"})
+        with mock.patch.object(runner, "MAX_PACKED_REFS_BYTES", 10):
+            self.assertIsNone(self.source("ref: refs/heads/main\n"))
+
+    def test_a_name_git_would_not_allow_is_not_looked_up(self):
+        # Git refuses a space, a control character and a backslash in a ref name; a HEAD that names one is not Git's.
+        for name in ("refs/heads/ma in", "refs/heads/tab\there", "refs/heads/back\\slash", "refs/heads/del\x7f"):
+            with self.subTest(name=name):
+                self.write(name, self.ID + "\n")
+                self.assertIsNone(self.source(f"ref: {name}\n"))
+
+    def test_invisible_characters_in_a_branch_name_are_not_kept(self):
+        name = "refs/heads/release\u202egnp.exe"
+        self.write(name, self.ID + "\n")
+        self.assertEqual(self.source(f"ref: {name}\n"), {"commit": self.ID, "ref": "refs/heads/releasegnp.exe"})
+
+    def test_a_linked_worktree_and_a_plain_directory_have_nothing_to_say(self):
+        self.write("commondir", "../..\n")
+        self.assertIsNone(self.source("ref: refs/heads/main\n"))
+        self.assertIsNone(runner.source_of(str(self.outside)))
+
+
 if __name__ == "__main__":
     unittest.main()

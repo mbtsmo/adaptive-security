@@ -23,6 +23,8 @@ is first. `asec --version` gives the toolkit's version.
   - `http-headers` fits a new engagement's limits and, over HTTPS, reports a
     certificate that cannot be verified or is close to its end, so a daily
     run gives warning of an expiry.
+  - A scan of code records the commit that was checked out, read from the
+    repository's files without running Git.
   - Findings that keep their history across runs, with a recorded decision
     for each, and reports in Markdown or as one HTML page that list what was
     not checked beside what was.

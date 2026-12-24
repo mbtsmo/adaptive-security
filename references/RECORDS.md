@@ -36,8 +36,11 @@ embed credentials or site-specific infrastructure IDs into the reusable skill.
 - `asec` runs: the engagement ID and run ID of each, its status and its
   warnings. The run record already holds the guard's decision, the tool and
   pin, each command with its exit code and the hash of each evidence file, so
-  refer to it by ID and do not copy it. For a scan of code, add the commit
-  the directory was at, which the run record does not hold. A refused,
+  refer to it by ID and do not copy it. For a scan of code it names the
+  commit that was checked out when the run began; add whether files had been
+  changed since that commit, which it cannot tell, and the commit itself
+  where the record has none (a subdirectory, a linked worktree, an export
+  without history). A refused,
   blocked, stopped, incomplete or failed run is recorded as that, never as a
   pass. `asec` keeps no record of a blocked run (a tool that is missing or
   changed, or another run in progress), so write that one down here.

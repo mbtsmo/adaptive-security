@@ -13,7 +13,7 @@ from unittest import mock
 
 from tests.helpers import ROOT, install_fake, profile_raw, registry_raw
 
-from asec import audit, findings, parsers, registry, report
+from asec import audit, findings, jsonio, parsers, registry, report
 from asec.lab import Lab
 
 HOSTILE = ('<img src=x onerror=alert(1)> [click me](http://evil.example/) ![pixel](http://evil.example/p.png) '
@@ -159,6 +159,43 @@ class Coverage(ReportCase):
         self.assertFalse(data["audit"]["ok"])
         self.assertIn("The audit log is DAMAGED", report.markdown(data))
         self.assertIn("The audit log is damaged.", report.page(data))
+
+
+class TheCommitOfAScan(ReportCase):
+    """A run of code names the commit it was at; the report shows the start of it beside the target."""
+
+    ID = "0123456789abcdef0123456789abcdef01234567"
+
+    def with_source(self, source):
+        result = self.lab.run("fake-quiet", str(self.code))
+        path = self.lab.workspace.engagement_dir("lab") / "runs" / f"{result.run_id}.json"
+        record = jsonio.read_json(path)
+        self.assertIn("source", record)
+        record["source"] = source
+        jsonio.write_json(path, record)
+        return self.collect()
+
+    def test_it_is_shown_beside_the_target(self):
+        data = self.with_source({"commit": self.ID, "ref": "refs/heads/main"})
+        self.assertEqual(data["runs"][0]["commit"], self.ID)
+        # The folder's name is made up afresh for each test, and Markdown escapes some of what it may hold.
+        self.assertIn(f"{report.md(str(self.code))} at commit `0123456789ab` |", report.markdown(data))
+        self.assertIn(' at commit <span class="mono">0123456789ab</span>', report.page(data))
+
+    def test_a_run_without_one_shows_none(self):
+        data = self.with_source(None)
+        self.assertIsNone(data["runs"][0]["commit"])
+        self.assertNotIn("at commit", report.markdown(data))
+        self.assertNotIn("at commit", report.page(data))
+
+    def test_a_record_that_was_changed_by_hand_cannot_put_markup_there(self):
+        for source in ({"commit": "<script>alert(1)</script>"}, {"commit": "`x` | y"}, {"commit": self.ID + "\n| x"},
+                       {"commit": 7}, {"commit": self.ID.upper()}, "abc", ["x"], {"ref": "refs/heads/main"}):
+            with self.subTest(source=source):
+                data = self.with_source(source)
+                self.assertIsNone(data["runs"][0]["commit"])
+                self.assertNotIn("at commit", report.markdown(data))
+                self.assertNotIn("at commit", report.page(data))
 
 
 class TextFromToolsStaysText(ReportCase):
