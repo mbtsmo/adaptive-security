@@ -1,0 +1,295 @@
+# Tools and profiles
+
+This page is generated from `tools/registry.json` by `scripts/asec tools doc --write`.
+Do not edit it by hand: change the registry as [TOOL-INTAKE.md](TOOL-INTAKE.md) describes and
+regenerate it. A test fails when the two disagree.
+
+## Adopted tools
+
+Only these can be used. Each has a licence that was read, a version that cannot move, a
+statement of what it connects to, and, where `asec` runs it, a detector check that proves
+on a known-bad and a known-good target that it still works.
+
+| Tool | Pin | Licence | Runs | Last reviewed |
+| --- | --- | --- | --- | --- |
+| asec built-in checks (`asec`) | part of this toolkit | MIT | on the machine where `asec` runs | 2026-12-24 |
+| Nuclei (`nuclei`) | v3.11.1 (Go module `github.com/projectdiscovery/nuclei/v3`) | MIT | on the machine where `asec` runs | 2026-12-24 |
+| Nuclei templates (`nuclei-templates`) | v10.5.3, commit `06e2a782a9a17331248f1d5b970e155b825213df` | MIT | on the machine where `asec` runs | 2026-12-24 |
+| testssl.sh (`testssl`) | v3.2.5, commit `4f17be931a9d60f3f987975aea8221f1a8eaf7aa` | GPL-2.0-only | on the machine where `asec` runs | 2026-12-24 |
+| Nmap (`nmap`) | 7.80 or newer (system package) | LicenseRef-Nmap | on the machine where `asec` runs | 2026-12-24 |
+| ssh-audit (`ssh-audit`) | 3.9.0 (every package hash-pinned in `tools/requirements/ssh-audit.txt`) | MIT | on the machine where `asec` runs | 2026-12-24 |
+| Gitleaks (`gitleaks`) | v8.30.1 (Go module `github.com/zricethezav/gitleaks/v8`) | MIT | on the machine where `asec` runs | 2026-12-24 |
+| OSV-Scanner (`osv-scanner`) | v2.8.1 (Go module `github.com/google/osv-scanner/v2`) | Apache-2.0 | on the machine where `asec` runs | 2026-12-24 |
+| actionlint (`actionlint`) | v1.7.12 (Go module `github.com/rhysd/actionlint`) | MIT | on the machine where `asec` runs | 2026-12-24 |
+| zizmor (`zizmor`) | 1.33.1 (every package hash-pinned in `tools/requirements/zizmor.txt`) | MIT | on the machine where `asec` runs | 2026-12-24 |
+| ZAP baseline scan (`zap-baseline`) | v0.15.0, commit `de8ad967d3548d44ef623df22cf95c3b0baf8b25`; image `ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c` | Apache-2.0 | in GitHub Actions, in the repository that owns the site | 2026-12-24 |
+| ZAP full scan (`zap-full-scan`) | v0.13.0, commit `3c58388149901b9a03b7718852c5ba889646c27c`; image `ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c` | Apache-2.0 | in GitHub Actions, in the repository that owns the site | 2026-12-24 |
+| PentAGI (open-source edition) (`pentagi`) | v2.3.0, commit `bfe9bf15a5748c71d265cad6c1ef8eab293ce98b` | MIT | on a dedicated machine the owner runs | 2026-12-24 |
+
+## What each tool is for and what it connects to
+
+The network statements are what was observed or read on the review date. `asec` does not
+confine a tool's network access: it controls the command line and the environment, and the
+detector checks and traces show what the tool did with them.
+
+### asec built-in checks (`asec`)
+
+Checks written in this repository: TCP port discovery, DNS and e-mail records, HTTP response headers.
+
+- Network: Connects only to the addresses the scope guard hands it, or, for DNS checks, to this machine's name servers.
+- Source: <https://github.com/mbtsmo/adaptive-security>
+
+### Nuclei (`nuclei`)
+
+Template-driven checks for exposed files, misconfiguration and known exploited vulnerabilities in web applications.
+
+- Network: Connects to the target. Traced on 2026-12-24 against a local fixture with the flags used here: no connection to anything else. Update checks, template downloads and out-of-band callbacks are switched off. A first run without those settings downloads unpinned templates, so run it only through asec.
+- Source: <https://github.com/projectdiscovery/nuclei>
+
+### Nuclei templates (`nuclei-templates`)
+
+The checks Nuclei runs. Pinned to one commit so a scan means the same thing each time.
+
+- Network: Data only; it is read by Nuclei.
+- Source: <https://github.com/projectdiscovery/nuclei-templates>
+
+### testssl.sh (`testssl`)
+
+TLS protocol, cipher, certificate and known-weakness checks for any TLS service.
+
+- Network: Connects to the target address it is given with --ip. Traced on 2026-12-24: no connection to anything else. It looks up DNS records for the host name through this machine's resolver. Certificate revocation lookups (--phone-out) are off.
+- Licence: Run as a separate program; none of its code is copied here.
+- Source: <https://github.com/testssl/testssl.sh>
+
+### Nmap (`nmap`)
+
+Service and version detection on open ports, with its default scripts that are marked safe.
+
+- Network: Connects to the addresses in the targets file it is given. Name lookups are off (-n) and scripts that contact third parties are left out. Traced on 2026-12-24: no connection to anything else.
+- Licence: GPL version 2 with Nmap's own clarifications and exceptions. That text counts a program as a derivative work if it is designed specifically to run Nmap and parse the results. asec therefore runs Nmap as it runs any registered command, keeps Nmap's own report as evidence and does not read or parse it. Do not add an Nmap output parser, or bundle Nmap, without a decision from the repository owner; the Nmap project sells a licence for that use. This is a reading of the text, not legal advice.
+- Source: <https://nmap.org/>
+
+### ssh-audit (`ssh-audit`)
+
+Reads an SSH server's banner and offered algorithms and flags weak or broken ones.
+
+- Network: Connects to the one address and port it is given. Traced on 2026-12-24: no connection to anything else. Its connection-rate and DHEat tests are denial-of-service tests and are never used here.
+- Source: <https://github.com/jtesta/ssh-audit>
+
+### Gitleaks (`gitleaks`)
+
+Finds credentials and keys in files and in Git history.
+
+- Network: None. Traced on 2026-12-24: no network connection at all. Always run with --redact, so reports hold the place of a secret and never its value.
+- Source: <https://github.com/gitleaks/gitleaks>
+
+### OSV-Scanner (`osv-scanner`)
+
+Checks the packages in lockfiles against the OSV vulnerability database.
+
+- Network: Sends the names and versions of the packages it finds to api.osv.dev, a service run by Google. An engagement must approve that under external_services before it runs.
+- Source: <https://github.com/google/osv-scanner>
+
+### actionlint (`actionlint`)
+
+Checks GitHub Actions workflow files for mistakes, including untrusted input used in scripts.
+
+- Network: None. Traced on 2026-12-24: no network connection at all.
+- Source: <https://github.com/rhysd/actionlint>
+
+### zizmor (`zizmor`)
+
+Audits GitHub Actions workflows for security weaknesses such as script injection and over-broad permissions.
+
+- Network: None as run here (--offline). Traced on 2026-12-24: no network connection at all.
+- Source: <https://github.com/zizmorcore/zizmor>
+
+### ZAP baseline scan (`zap-baseline`)
+
+Passive web scan from a GitHub Actions workflow in the repository that owns the site.
+
+- Network: Runs on a GitHub-hosted runner and connects to the target from there.
+- Source: <https://github.com/zaproxy/action-baseline>
+
+### ZAP full scan (`zap-full-scan`)
+
+Active web scan for staging only, from a GitHub Actions workflow in the repository that owns the site.
+
+- Network: Runs on a GitHub-hosted runner and attacks the target from there. Staging only.
+- Source: <https://github.com/zaproxy/action-full-scan>
+
+### PentAGI (open-source edition) (`pentagi`)
+
+Autonomous penetration-testing agent for a disposable staging copy, on a dedicated machine the owner runs.
+
+- Network: Runs exploit tools and sends target data to the model provider configured on that machine.
+- Licence: The source is MIT; the packaged product has its own EULA v1.0. See DYNAMIC-TESTING.md.
+- Source: <https://github.com/vxcontrol/pentagi>
+
+## Risk classes
+
+An engagement sets the highest class allowed for each scope entry. The scope guard refuses a
+profile above it.
+
+| Class | Meaning |
+| --- | --- |
+| `passive` | looks things up without probing the target: DNS records and local files |
+| `safe` | read-only requests at a low rate, as a careful visitor could make |
+| `active` | unsolicited probes such as port scans; noisy, and can upset fragile devices |
+| `attack` | tries to exploit or change state; never allowed on production |
+
+## Profiles
+
+A profile is one fixed way of running one tool. Its command is in the registry; a person
+chooses the profile and the target, and the scope guard supplies everything else.
+
+| Profile | Risk | Tool | Takes | What it does |
+| --- | --- | --- | --- | --- |
+| `web-exposure` | active | Nuclei | host, ip | Exposed files and misconfiguration |
+| `web-known-exploited` | active | Nuclei | host, ip | Known exploited vulnerabilities |
+| `tls-certificate` | safe | testssl.sh | host, ip | TLS certificate |
+| `tls-full` | active | testssl.sh | host, ip | TLS full audit |
+| `http-headers` | safe | asec built-in checks | url, host | HTTP response headers |
+| `ssh-audit` | safe | ssh-audit | host, ip | SSH server algorithms |
+| `net-ports` | active | asec built-in checks | ip, cidr, host | Open TCP ports |
+| `net-services` | active | Nmap | ip, cidr, host | Service detection |
+| `net-services-scripts` | active | Nmap | ip, cidr, host | Service detection with safe scripts |
+| `dns-email` | passive | asec built-in checks | host | DNS and e-mail records |
+| `secrets` | passive | Gitleaks | path | Secrets in files |
+| `secrets-history` | passive | Gitleaks | path | Secrets in Git history |
+| `dependencies` | passive | OSV-Scanner | path | Vulnerable dependencies |
+| `workflows-lint` | passive | actionlint | path | GitHub Actions workflow mistakes |
+| `workflows-audit` | passive | zizmor | path | GitHub Actions workflow security |
+
+### `web-exposure`: Exposed files and misconfiguration
+
+Asks a web host for well-known paths that should not be public (backups, configuration, version-control folders, admin panels) and checks for common misconfiguration and takeover conditions. Measured on 2026-12-24 against a local fixture: 1,121 templates and about 3,200 requests to the one host, nearly all GET; seven were POST or DELETE.
+
+- Requests: 2 a second unless another rate is asked for; about 3,500 requests to a host.
+- Option `scheme`: http or https. Default: https, or http when the target's port is 80.
+- Redirects are followed on the same host and port only (-fhr). Names are looked up through a resolver that answers only for the host the guard checked.
+- Coverage domains: Inventory and architecture, HTTP and browser boundaries, Domain and edge.
+
+### `web-known-exploited`: Known exploited vulnerabilities
+
+Checks a web host for vulnerabilities on the CISA known-exploited list by sending the request that detects each one. These are crafted requests, many of them POST: detection, not exploitation for access, and templates tagged intrusive, dos, fuzz or bruteforce are left out. Measured on 2026-12-24 against a local fixture: 381 templates and about 1,800 requests.
+
+- Requests: 2 a second unless another rate is asked for; about 2,000 requests to a host.
+- Option `scheme`: http or https. Default: https, or http when the target's port is 80.
+- Coverage domains: Dependencies and registries, Hosts, containers and orchestration, Inventory and architecture.
+
+### `tls-certificate`: TLS certificate
+
+Reads the certificate a TLS service presents and checks its chain, host name, dates and key. Measured on 2026-12-24 against a local fixture: 32 connections in about ten seconds.
+
+- Requests: about 60 to each address, at up to 5 a second; its speed cannot be set.
+- Port 443 unless the target names another.
+- Coverage domains: Domain and edge, Cryptography and secrets.
+
+### `tls-full`: TLS full audit
+
+Every testssl.sh check: protocols, ciphers, certificate, HTTP security headers and known TLS weaknesses. Measured on 2026-12-24 against a local fixture: 167 connections in about a minute. A server that offers more protocols and ciphers takes more.
+
+- Requests: about 500 to each address, at up to 5 a second; its speed cannot be set.
+- Port 443 unless the target names another.
+- Coverage domains: Domain and edge, Cryptography and secrets, HTTP and browser boundaries.
+
+### `http-headers`: HTTP response headers
+
+Fetches one URL once from each address the host has and checks the security headers and cookie flags in the answer. It requests only the URL it is given and follows no redirect, so it suits a scope that covers part of a site. A second request is made only when the certificate cannot be verified.
+
+- Requests: about 2 to each address, at up to 1 a second; its speed cannot be set.
+- Coverage domains: HTTP and browser boundaries.
+
+### `ssh-audit`: SSH server algorithms
+
+Connects to an SSH server, reads its banner and the algorithms it offers, and flags weak or broken ones. It does not try to log in. The connection-rate test is skipped.
+
+- Requests: about 10 to each address, at up to 5 a second; its speed cannot be set.
+- Port 22 unless the target names another.
+- Coverage domains: Hosts, containers and orchestration, Cryptography and secrets.
+
+### `net-ports`: Open TCP ports
+
+Tries a TCP connection to 65 common service ports on each address, at the approved rate, and records which are open and the first bytes a service sends. It sends nothing itself. It stops when the request budget is used up and says how much it did not reach.
+
+- Requests: 10 a second unless another rate is asked for; counts each connection against the budget and stops when it is used up.
+- Option `ports`: Comma-separated ports and ranges to try instead of the built-in list, such as 22,80,443,8000-8100.
+- Coverage domains: Inventory and architecture, Hosts, containers and orchestration, Databases and storage.
+
+### `net-services`: Service detection
+
+Nmap connect scan of the 100 most common ports with light version detection. The port scan is held to the approved rate and makes at most two attempts for each port; version probes then go to the ports found open and are not counted. Nmap's own report is kept as evidence for a person to read: asec does not parse it.
+
+- Requests: 10 a second unless another rate is asked for; up to 200 probes for each address.
+- Coverage domains: Inventory and architecture, Hosts, containers and orchestration.
+
+### `net-services-scripts`: Service detection with safe scripts
+
+As net-services, and also runs the Nmap scripts that are both in its default set and marked safe, leaving out any that contact third parties. Nmap's own report is kept as evidence for a person to read.
+
+- Requests: 10 a second unless another rate is asked for; up to 200 probes for each address.
+- Coverage domains: Inventory and architecture, Hosts, containers and orchestration.
+
+### `dns-email`: DNS and e-mail records
+
+Looks up a domain's public records through this machine's name servers and checks SPF, DMARC, mail servers, certificate-issuer limits (CAA) and whether the zone is signed. Nothing is sent to the domain's own systems.
+
+- Requests: none to the target.
+- Coverage domains: Domain and edge, Email and human processes.
+
+### `secrets`: Secrets in files
+
+Searches the files of a directory for credentials and keys. Reports where each one is, never its value.
+
+- Requests: none to the target.
+- Warns when the scanned directory holds its own settings for the tool (`.gitleaks.toml`, `.gitleaksignore`), because they can hide findings.
+- Coverage domains: Cryptography and secrets, Source control and CI/CD.
+
+### `secrets-history`: Secrets in Git history
+
+Searches every commit of a Git repository for credentials and keys, including ones that were later removed. Reports where each one is, never its value.
+
+- Requests: none to the target.
+- Warns when the scanned directory holds its own settings for the tool (`.gitleaks.toml`, `.gitleaksignore`), because they can hide findings.
+- Coverage domains: Cryptography and secrets, Source control and CI/CD.
+
+### `dependencies`: Vulnerable dependencies
+
+Reads the lockfiles in a directory and asks the OSV database which packages have known vulnerabilities. Package names and versions leave this machine for api.osv.dev.
+
+- Requests: none to the target.
+- Sends data to api.osv.dev. The engagement must list that service as approved.
+- Warns when the scanned directory holds its own settings for the tool (`**/osv-scanner.toml`), because they can hide findings.
+- Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned.
+- Coverage domains: Dependencies and registries.
+
+### `workflows-lint`: GitHub Actions workflow mistakes
+
+Checks the workflow files under .github/workflows for errors, including untrusted event text used directly in a script.
+
+- Requests: none to the target.
+- Warns when the scanned directory holds its own settings for the tool (`.github/actionlint.yaml`, `.github/actionlint.yml`), because they can hide findings.
+- Coverage domains: Source control and CI/CD.
+
+### `workflows-audit`: GitHub Actions workflow security
+
+Audits the workflow files of a repository for script injection, dangerous triggers, over-broad token permissions and unpinned actions. Works offline.
+
+- Requests: none to the target.
+- Warns when the scanned directory holds its own settings for the tool (`zizmor.yml`, `zizmor.yaml`, `.github/zizmor.yml`, `.github/zizmor.yaml`), because they can hide findings.
+- Coverage domains: Source control and CI/CD.
+
+## Candidates
+
+Noticed, not adopted. A candidate has no profile, so `asec` cannot run it. Each needs the
+steps in [TOOL-INTAKE.md](TOOL-INTAKE.md) before it can be used.
+
+| Tool | What it would add | What is known about its network use |
+| --- | --- | --- |
+| [naabu](https://github.com/projectdiscovery/naabu) (`naabu`) | Fast port scanner. Listed as an alternative for port discovery on large ranges. | Not yet reviewed. |
+| [Semgrep](https://github.com/semgrep/semgrep) (`semgrep`) | Static analysis of source code with community rules, to complement the /security-review pass. | Not yet reviewed. It can fetch rules and report metrics unless told not to. |
+| [Trivy](https://github.com/aquasecurity/trivy) (`trivy`) | Scans container images, file systems and infrastructure-as-code for vulnerabilities and misconfiguration. | Not yet reviewed. It downloads vulnerability databases. |
+| [TruffleHog](https://github.com/trufflesecurity/trufflehog) (`trufflehog`) | Finds credentials and can check whether they still work. Listed for comparison with Gitleaks. | Not yet reviewed. Verification contacts the services the credentials belong to. |
+| [Checkov](https://github.com/bridgecrewio/checkov) (`checkov`) | Checks Terraform, CloudFormation, Kubernetes and other infrastructure-as-code for insecure settings. | Not yet reviewed. |
+| [Lynis](https://github.com/CISOfy/lynis) (`lynis`) | Audits the hardening of a Unix host from the inside. | Not yet reviewed. |

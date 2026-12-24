@@ -8,7 +8,8 @@ import argparse
 import json
 import sys
 
-from . import (__version__, audit, detectors, engagement as engagement_module, findings as findings_module,
+from . import (__version__, audit, catalogue, detectors, engagement as engagement_module,
+               findings as findings_module,
                guard, install as installer, lifecycle, registry, runner, watch, workspace)
 from .errors import AsecError, InvalidEngagement
 
@@ -497,6 +498,18 @@ def cmd_tools_outdated(args):
     return OK
 
 
+def cmd_tools_doc(args):
+    tools = registry.load()
+    text = catalogue.markdown(tools)
+    if not args.write:
+        sys.stdout.write(text)
+        return OK
+    path = tools.path.parent.parent / catalogue.FILE
+    path.write_text(text, encoding="utf-8")
+    _out(f"Wrote {path}")
+    return OK
+
+
 def cmd_profiles_list(args):
     tools = registry.load()
     rows = [(profile.id, profile.risk, profile.layer, " ".join(profile.target_kinds),
@@ -517,17 +530,7 @@ def cmd_profiles_show(args):
     _out(f"  risk      {profile.risk}: {engagement_module.RISK_MEANING[profile.risk]}")
     _out(f"  layer     {profile.layer}; takes {', '.join(profile.target_kinds)} targets")
     _out(f"  tool      {tool.name} {tool.pin} ({tool.licence.get('spdx') or 'licence to verify'})")
-    requests = profile.requests
-    if requests["mode"] == "rate":
-        text = f"{requests['default_rate']:g} a second unless you ask for another rate"
-        if "estimate" in requests:
-            text += f"; needs about {requests['estimate']:,} requests"
-        _out(f"  requests  {text}")
-    elif requests["mode"] == "estimate":
-        _out(f"  requests  about {requests['estimate']:,}, up to {requests['peak_rate']:g} a second; "
-             "cannot be slowed")
-    else:
-        _out("  requests  none to the target")
+    _out(f"  requests  {catalogue.requests_text(profile)}")
     if profile.external_services:
         _out(f"  sends data to {', '.join(profile.external_services)}; the engagement must approve it")
     if profile.argv:
@@ -664,6 +667,9 @@ def build_parser():
     sub.add_argument("tool", nargs="*")
     sub.add_argument("--json", action="store_true", help="print the result as JSON")
     sub.set_defaults(run=cmd_tools_outdated)
+    sub = actions.add_parser("doc", help="print the tool catalogue (references/TOOLS.md) from the registry")
+    sub.add_argument("--write", action="store_true", help="write the file instead of printing it")
+    sub.set_defaults(run=cmd_tools_doc)
     sub = actions.add_parser("verify", help="check installed tools are still the pinned ones")
     sub.add_argument("tool", nargs="*")
     sub.set_defaults(run=cmd_tools_verify)

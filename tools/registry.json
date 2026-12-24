@@ -238,7 +238,11 @@
         "method": "github-action",
         "repository": "zaproxy/action-full-scan",
         "tag": "v0.13.0",
-        "commit": "3c58388149901b9a03b7718852c5ba889646c27c"
+        "commit": "3c58388149901b9a03b7718852c5ba889646c27c",
+        "image": {
+          "name": "ghcr.io/zaproxy/zaproxy",
+          "digest": "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+        }
       },
       "network": "Runs on a GitHub-hosted runner and attacks the target from there. Staging only.",
       "added": "2026-12-04",

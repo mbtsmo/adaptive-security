@@ -1,48 +1,108 @@
-"""Offline checks that the dynamic-testing pins agree everywhere they appear."""
+"""Offline checks that every pin is stated once, in the registry, and that what repeats it agrees."""
 
 import re
 import unittest
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-GUIDE = (ROOT / "references" / "DYNAMIC-TESTING.md").read_text()
-INSTALL = (ROOT / "scripts" / "install_dynamic_tools.sh").read_text()
-ZAP = (ROOT / "references" / "templates" / "zap-baseline.yml").read_text()
+from tests.helpers import ROOT
 
+from asec import catalogue, registry
 
-def assignment(name):
-    match = re.search(rf'^{name}="([^"]+)"$', INSTALL, re.M)
-    if not match:
-        raise AssertionError(f"{name} missing from install_dynamic_tools.sh")
-    return match.group(1)
+TOOLS = registry.load()
+GUIDE = (ROOT / "references" / "DYNAMIC-TESTING.md").read_text(encoding="utf-8")
+TEMPLATES = ROOT / "references" / "templates"
+BASELINE = (TEMPLATES / "zap-baseline.yml").read_text(encoding="utf-8")
+FULL_SCAN = (TEMPLATES / "zap-full-scan.yml").read_text(encoding="utf-8")
 
 
-class DynamicPins(unittest.TestCase):
-    def test_install_pins_are_documented(self):
-        for name in ("NUCLEI_VERSION", "NUCLEI_TEMPLATES_TAG", "NUCLEI_TEMPLATES_COMMIT",
-                     "TESTSSL_TAG", "TESTSSL_COMMIT"):
-            self.assertIn(assignment(name), GUIDE, name)
+class Catalogue(unittest.TestCase):
+    def test_the_catalogue_page_is_what_the_registry_generates(self):
+        page = (ROOT / catalogue.FILE).read_text(encoding="utf-8")
+        self.assertEqual(page, catalogue.markdown(TOOLS),
+                         f"{catalogue.FILE} is out of date; run: scripts/asec tools doc --write")
 
-    def test_commits_are_full_shas(self):
-        for name in ("NUCLEI_TEMPLATES_COMMIT", "TESTSSL_COMMIT"):
-            self.assertRegex(assignment(name), r"^[0-9a-f]{40}$")
+    def test_every_adopted_pin_is_on_the_page_in_full(self):
+        page = (ROOT / catalogue.FILE).read_text(encoding="utf-8")
+        for tool in TOOLS.tools.values():
+            if tool.status != "adopted":
+                continue
+            for key in ("version", "commit", "minimum_version"):
+                if key in tool.install:
+                    self.assertIn(tool.install[key], page, f"{tool.id} {key}")
 
-    def test_zap_action_is_pinned_to_the_documented_commit(self):
-        uses = re.search(r"uses: zaproxy/action-baseline@([0-9a-f]{40})", ZAP)
-        self.assertIsNotNone(uses, "action must be pinned to a full commit SHA")
-        self.assertIn(uses.group(1), GUIDE)
+    def test_no_other_document_or_script_repeats_a_pin(self):
+        # A pin written in a second place goes stale there. The registry and the generated page hold them.
+        pins = set()
+        for tool in TOOLS.tools.values():
+            install = tool.install
+            pins.update(install[key] for key in ("commit", "h1") if key in install)
+            if "image" in install:
+                pins.add(install["image"]["digest"])
+        allowed = {ROOT / "tools" / "registry.json", ROOT / catalogue.FILE,
+                   TEMPLATES / "zap-baseline.yml", TEMPLATES / "zap-full-scan.yml"}
+        for path in [*ROOT.glob("*.md"), *ROOT.glob("references/*.md"), *ROOT.glob("scripts/*"),
+                     *ROOT.glob("asec/*.py"), *ROOT.glob(".github/workflows/*.yml")]:
+            if path in allowed or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8")
+            repeated = sorted(pin for pin in pins if pin in text)
+            self.assertEqual(repeated, [], f"{path.relative_to(ROOT)} repeats a pin from the registry")
 
-    def test_zap_image_is_pinned_by_digest(self):
-        self.assertRegex(ZAP, r"docker_name: \S+@sha256:[0-9a-f]{64}")
 
-    def test_pentagi_is_pinned_to_a_full_commit_and_kept_off_production(self):
-        self.assertRegex(GUIDE, r"`vxcontrol/pentagi` v[0-9.]+, commit `[0-9a-f]{40}`")
+class WorkflowTemplates(unittest.TestCase):
+    def check(self, text, tool_id):
+        install = TOOLS.tools[tool_id].install
+        uses = re.findall(r"uses: (\S+)@(\S+) # (\S+)", text)
+        self.assertEqual(uses, [(install["repository"], install["commit"], install["tag"])])
+        image = install["image"]
+        self.assertIn(f"docker_name: {image['name']}@{image['digest']}\n", text)
+        self.assertEqual(len(re.findall(r"^permissions:\n  contents: read\n", text, re.M)), 1)
+        self.assertNotIn("write", re.sub(r"allow_issue_writing: false", "", text.split("\njobs:")[1]))
+        self.assertIn("allow_issue_writing: false", text)
+        self.assertIn("fail_action: false", text)
+        self.assertRegex(text, r"timeout-minutes: \d+")
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("pull_request", text)
+
+    def test_the_baseline_template_uses_the_registry_pins(self):
+        self.check(BASELINE, "zap-baseline")
+        self.assertIn("target: ${{ vars.ZAP_TARGET_URL }}", BASELINE)
+
+    def test_the_full_scan_template_uses_the_registry_pins(self):
+        self.check(FULL_SCAN, "zap-full-scan")
+
+    def test_the_full_scan_cannot_be_scheduled_or_aimed_by_whoever_starts_it(self):
+        triggers = FULL_SCAN.split("\non:\n")[1].split("\npermissions:")[0]
+        self.assertNotIn("schedule", triggers)
+        self.assertNotIn("push", triggers)
+        self.assertIn("workflow_dispatch", triggers)
+        self.assertIn("target: ${{ vars.ZAP_STAGING_URL }}", FULL_SCAN)
+        self.assertNotIn("target: ${{ inputs.", FULL_SCAN)
+        self.assertNotIn("${{ inputs.", FULL_SCAN.split("run: |")[1])       # inputs reach the shell as data only
+        self.assertLess(FULL_SCAN.index("Refuse anything but a confirmed staging target"),
+                        FULL_SCAN.index("uses: zaproxy/action-full-scan"))
+
+
+class Guide(unittest.TestCase):
+    def test_pentagi_is_kept_off_production(self):
         self.assertIn("never production", GUIDE)
         self.assertIn("Leave `DOCKER_SOCKET` empty", GUIDE)
 
-    def test_zap_template_cannot_write_or_file_issues(self):
-        self.assertIn("contents: read", ZAP)
-        self.assertIn("allow_issue_writing: false", ZAP)
+    def test_the_guide_names_the_pentagi_release_in_the_registry(self):
+        tag = TOOLS.tools["pentagi"].install["tag"]
+        self.assertIn(f"pentagi@{tag}", GUIDE)
+
+    def test_the_guide_points_at_the_catalogue_for_pins(self):
+        self.assertTrue("TOOLS.md" in GUIDE and "scripts/asec tools check" in GUIDE)
+
+
+class Wrappers(unittest.TestCase):
+    def test_the_old_script_names_only_hand_over_to_asec(self):
+        for name, command in (("install_dynamic_tools.sh", "tools install"),
+                              ("check_dynamic_detectors.sh", "tools check")):
+            text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+            code = [line for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+            self.assertEqual(code[-1], f'exec "$here/asec" {command} "$@"', name)
+            self.assertNotRegex(text, r"\b(curl|wget|git clone|go install|pip install)\b", name)
 
 
 if __name__ == "__main__":

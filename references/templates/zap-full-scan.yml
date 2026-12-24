@@ -1,0 +1,79 @@
+# OWASP ZAP full scan. This is an ACTIVE scan: it attacks its target with real
+# payloads and can change or damage data. Use it only on a local build or an
+# isolated staging copy with synthetic data, never on production, a client's
+# live system or a service someone else hosts (references/DYNAMIC-TESTING.md).
+#
+# Copy to the target repository as .github/workflows/zap-full-scan.yml only
+# with the owner's approval. Set the repository variable ZAP_STAGING_URL
+# (Settings → Secrets and variables → Actions → Variables) to the staging
+# site's own URL. The target is a repository variable, not a run input, so
+# that starting a run cannot point the scan somewhere else.
+#
+# There is no schedule: a person starts each run and confirms the target.
+# Reports are kept as a workflow artifact; no issue is filed and the job does
+# not fail on alerts, so the security run decides what each alert means.
+
+name: ZAP full scan (staging only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type "staging" to confirm the target is a staging copy with synthetic data'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zap-full-scan
+  cancel-in-progress: false
+
+jobs:
+  zap:
+    name: ZAP full scan of the staging site
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Refuse anything but a confirmed staging target
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          STAGING: ${{ vars.ZAP_STAGING_URL }}
+          PRODUCTION: ${{ vars.ZAP_TARGET_URL }}
+        run: |
+          set -euo pipefail
+          # The host name in a URL, in lower case, without user name or port.
+          host() {
+            local rest=${1#*://}
+            rest=${rest%%/*}
+            rest=${rest##*@}
+            case "$rest" in
+              \[*) rest=${rest%%]*}] ;;
+              *) rest=${rest%%:*} ;;
+            esac
+            printf '%s' "${rest,,}"
+          }
+          if [ "$CONFIRM" != staging ]; then
+            echo "::error::Not confirmed. The full scan attacks its target; type staging to confirm."
+            exit 1
+          fi
+          if [ -z "$STAGING" ]; then
+            echo "::error::Set the repository variable ZAP_STAGING_URL to the staging site's URL."
+            exit 1
+          fi
+          if [ -n "$PRODUCTION" ] && [ "$(host "$STAGING")" = "$(host "$PRODUCTION")" ]; then
+            echo "::error::ZAP_STAGING_URL is on the same host as ZAP_TARGET_URL, the production site."
+            exit 1
+          fi
+
+      - uses: zaproxy/action-full-scan@3c58388149901b9a03b7718852c5ba889646c27c # v0.13.0
+        with:
+          target: ${{ vars.ZAP_STAGING_URL }}
+          # ZAP "stable" image; the digest was checked against ghcr.io on 2026-12-24.
+          docker_name: ghcr.io/zaproxy/zaproxy@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+          # -m 10: spider for at most ten minutes (the default has no limit). -I: alerts do not fail the job.
+          cmd_options: "-m 10 -I"
+          allow_issue_writing: false
+          fail_action: false
+          artifact_name: zap-full-scan
