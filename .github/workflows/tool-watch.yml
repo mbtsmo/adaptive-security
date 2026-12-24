@@ -1,0 +1,107 @@
+name: Tool release watch
+
+# Asks the upstream of each pinned tool whether a newer release exists, and
+# opens one issue for each new set of releases. It changes no file. Moving a
+# pin is a reviewed change: see "Keep current" in references/TOOL-INTAKE.md.
+#
+# Privilege separation: `check` talks to the upstreams with a read-only token
+# and hands over a report built only from registry names and from version
+# numbers and commit IDs it has validated. `report` holds the token that may
+# write issues; it checks out nothing and runs no code from this repository.
+
+on:
+  schedule:
+    - cron: "17 6 * * 2" # weekly, Tuesday 06:17 UTC
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check and show the result in the run summary only: open nothing"
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: tool-release-watch
+  cancel-in-progress: false
+
+env:
+  ISSUE_TITLE: Newer releases of pinned security tools
+
+jobs:
+  check:
+    name: Ask upstreams
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read # read this repository; this job gets no write access
+    outputs:
+      fingerprint: ${{ steps.check.outputs.fingerprint }}
+      report: ${{ steps.check.outputs.report }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test the watcher
+        run: python3 -m unittest tests.test_watch
+
+      - name: Ask upstreams
+        id: check
+        run: |
+          set -euo pipefail
+          scripts/asec tools outdated --json > "$RUNNER_TEMP/outdated.json"
+          {
+            echo "| Tool | Pinned | Latest | State |"
+            echo "| --- | --- | --- | --- |"
+            jq -r '.rows[] | "| \(.tool) | \(.pinned // "-") | \(.latest // "-") | \(.state) |"' "$RUNNER_TEMP/outdated.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+          jq -r '.report' "$RUNNER_TEMP/outdated.json" > "$RUNNER_TEMP/report.md"
+          # Handed to the privileged job as data, never as code.
+          {
+            echo "fingerprint=$(jq -r '.fingerprint' "$RUNNER_TEMP/outdated.json")"
+            echo "report=$(base64 -w0 "$RUNNER_TEMP/report.md")"
+          } >> "$GITHUB_OUTPUT"
+
+  report:
+    name: Open or update the issue
+    needs: check
+    # Real runs only: a dry run or a run from another branch opens nothing.
+    if: needs.check.outputs.fingerprint != '' && inputs.dry_run != true && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # open the issue, or comment on the open one
+    steps:
+      - name: Open or update the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          FINGERPRINT: ${{ needs.check.outputs.fingerprint }}
+          REPORT: ${{ needs.check.outputs.report }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$FINGERPRINT" =~ ^[0-9a-f]{16}$ ]]; then
+            echo "::error::the check job handed over something that is not a fingerprint"
+            exit 1
+          fi
+          base64 -d <<< "$REPORT" > "$RUNNER_TEMP/report.md"
+          # shellcheck disable=SC2016 # the backticks are Markdown, meant literally
+          printf '\nRelease set: `%s`\n' "$FINGERPRINT" >> "$RUNNER_TEMP/report.md"
+
+          # Issues with exactly this title that a bot opened, open or closed. A
+          # closed one that carries this release set means it was declined.
+          issues=$(gh issue list --state all --search "in:title \"$ISSUE_TITLE\"" --limit 100 \
+              --json number,title,author,state,body,comments \
+            | jq --arg t "$ISSUE_TITLE" '[.[] | select(.title == $t and .author.is_bot)]')
+          if jq -e --arg f "$FINGERPRINT" \
+              'any(.[]; (.body | contains($f)) or any(.comments[]?; .body | contains($f)))' <<< "$issues" > /dev/null; then
+            echo "This set of releases was already reported; nothing to do."
+            exit 0
+          fi
+          open=$(jq -r '[.[] | select(.state == "OPEN")][0].number // empty' <<< "$issues")
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file "$RUNNER_TEMP/report.md"
+          else
+            gh issue create --title "$ISSUE_TITLE" --body-file "$RUNNER_TEMP/report.md"
+          fi

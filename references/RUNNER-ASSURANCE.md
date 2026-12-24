@@ -74,6 +74,37 @@ inputs: review their permissions and provenance, use constrained credentials,
 pin reviewed versions where practical and revalidate updates in isolation.
 Never let fetched content authorize broader access or disable these controls.
 
+## What asec does of this, and what it leaves to the runner
+
+Where scans go through `asec` (TOOLKIT.md), these controls are built in:
+
+- One run at a time for an engagement. A second is turned away as `blocked`
+  and `asec` keeps no record of it: note it in the programme's run record.
+- Each tool is held to a time limit, to the engagement's rate and request
+  budget and to a limit on its output. A run cut short by any of them is
+  `incomplete`, never clean.
+- Each command's exit code is kept beside what was parsed from its report. A
+  report that is missing, empty or unreadable makes the run `failed` or
+  `incomplete`.
+- An installed tool is compared with its pin before every run, and a tool
+  that changed is not run.
+- The run record holds the tool and pin, the target, the guard's decision,
+  the times and the hash of each evidence file. For a scan of code it also
+  holds the commit that was checked out when the run began, where the
+  directory is the top of a Git repository. It cannot tell whether files had
+  been changed since that commit: note that in the programme's run record.
+- `scripts/asec tools check` runs each tool against a known-bad and a clean
+  fixture on this machine, with a control that shows the clean result came
+  from reaching the fixture.
+- The audit log is chained by hash. Someone who can write the file can still
+  cut entries off its end, so keep the newest hash somewhere else
+  (ENGAGEMENTS.md).
+
+It does none of the rest. It has no scheduler and does not notice a missed
+run; it makes no backup and changes nothing on a target; it does not fetch
+or judge the freshness of threat feeds; and its lock covers its own runs, not
+a remediation.
+
 ## Host acceptance scenarios
 
 Run these in a disposable repository with mocked side effects before relying on

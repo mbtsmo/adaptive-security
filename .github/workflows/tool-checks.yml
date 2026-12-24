@@ -1,0 +1,72 @@
+name: Tool detector checks
+
+# Installs every adopted tool at its pin on a clean runner, as an ordinary
+# user, and runs the detector checks against fixtures on that runner. It is the
+# only place the real tools are exercised outside a maintainer's machine: the
+# tests in validate.yml use stand-ins.
+#
+# Nothing here is pointed at any system but the runner itself. The dependency
+# scanner's check sends the names of the public packages in its fixtures to
+# api.osv.dev, as `asec tools check` says when it starts; nothing else leaves
+# the runner except the downloads of the tools from their upstreams.
+#
+# The job holds a read-only token and no secret. A pull request can change what
+# it installs and runs, as it can change any test: that code runs on a runner
+# that is thrown away.
+
+on:
+  pull_request:
+    paths:
+      - "asec/**"
+      - "tools/**"
+      - "scripts/asec"
+      - ".github/workflows/tool-checks.yml"
+  schedule:
+    - cron: "41 5 * * 3" # weekly, Wednesday 05:41 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tool-checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Install pinned tools and check detectors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # read this repository; this job gets no write access
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the system packages the tools need
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nmap bsdextrautils openssl python3-venv
+
+      - name: Install the tools at their pins
+        run: |
+          set -euo pipefail
+          echo "ASEC_TOOLS=$RUNNER_TEMP/asec-tools" >> "$GITHUB_ENV"
+          ASEC_TOOLS="$RUNNER_TEMP/asec-tools" scripts/asec tools install
+
+      - name: Check that the installed tools are still the pinned ones
+        run: scripts/asec tools verify
+
+      - name: Check that each tool detects what it should
+        run: |
+          set -uo pipefail
+          # A failed or a blocked check ends the job as failed; the summary is written either way.
+          scripts/asec tools check | tee "$RUNNER_TEMP/checks.txt"
+          status=${PIPESTATUS[0]}
+          {
+            echo '```'
+            grep -v '^  PASS' "$RUNNER_TEMP/checks.txt" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   zap:
+    name: ZAP baseline scan
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

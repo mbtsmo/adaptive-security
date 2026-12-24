@@ -1,0 +1,4 @@
+# Installed by `asec tools install` with --require-hashes --only-binary :all: --no-deps.
+# Hashes are the sha256 digests PyPI publishes for this exact release.
+ssh-audit==3.9.0 \
+    --hash=sha256:3dad48d4678e0de31f6332cc7674f9d7dd1805f86babf3796f41c2fd879cb812

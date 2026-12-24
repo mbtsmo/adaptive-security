@@ -2,22 +2,66 @@ name: Validate
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  validate:
+  test:
+    name: Tests and offline checks (Python ${{ matrix.python }})
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    permissions:
+      contents: read # read this repository
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every version the guides say asec runs on. Add a version here when it is released.
+        python: ["3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Test sync script
-        run: python3 -m unittest discover -s scripts
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Run tests
+        run: python3 -m unittest discover -s tests -t .
 
       - name: Verify vendored upstream copy is unmodified
         run: python3 scripts/upstream_sync.py verify
+
+      - name: Lint shell scripts
+        run: shellcheck scripts/*.sh
+
+  lint:
+    name: Lint the Python
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # read this repository
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      # One release, checked against the hash of each of its files; nothing is built from source.
+      - name: Install the pinned linter
+        run: >
+          python3 -m pip install --disable-pip-version-check --require-hashes --no-deps
+          --only-binary :all: -r .github/requirements-lint.txt
+
+      - name: Lint
+        run: ruff check .

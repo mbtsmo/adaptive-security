@@ -1,0 +1,649 @@
+{
+  "schema": 1,
+  "tools": [
+    {
+      "id": "asec",
+      "name": "asec built-in checks",
+      "purpose": "Checks written in this repository: TCP port discovery, DNS and e-mail records, HTTP response headers and whether a certificate is trusted and how long it has left.",
+      "homepage": "https://github.com/mbtsmo/adaptive-security",
+      "licence": {"spdx": "MIT", "evidence": "LICENSE in this repository", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {"method": "bundled"},
+      "network": "Connects only to the addresses the scope guard hands it, or, for DNS checks, to this machine's name servers.",
+      "detector": "builtin",
+      "added": "2026-12-24",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "nuclei",
+      "name": "Nuclei",
+      "purpose": "Template-driven checks for exposed files, misconfiguration and known exploited vulnerabilities in web applications.",
+      "homepage": "https://github.com/projectdiscovery/nuclei",
+      "licence": {"spdx": "MIT", "evidence": "LICENSE.md in the Go module at the pinned version", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "go-install",
+        "module": "github.com/projectdiscovery/nuclei/v3",
+        "package": "github.com/projectdiscovery/nuclei/v3/cmd/nuclei",
+        "version": "v3.11.1",
+        "h1": "h1:cop8r6w/25ENRntcImyRSY5wFoVFI4xCIe8CHG33mm8=",
+        "binary": "nuclei"
+      },
+      "network": "Connects to the target. Traced on 2026-12-24 against a local fixture with the flags used here: no connection to anything else. Update checks, template downloads and out-of-band callbacks are switched off. A first run without those settings downloads unpinned templates, so run it only through asec.",
+      "detector": "nuclei",
+      "requires": ["nuclei-templates"],
+      "added": "2026-12-04",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "nuclei-templates",
+      "name": "Nuclei templates",
+      "purpose": "The checks Nuclei runs. Pinned to one commit so a scan means the same thing each time.",
+      "homepage": "https://github.com/projectdiscovery/nuclei-templates",
+      "licence": {"spdx": "MIT", "evidence": "LICENSE.md at the pinned commit", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "git",
+        "url": "https://github.com/projectdiscovery/nuclei-templates",
+        "tag": "v10.5.3",
+        "commit": "06e2a782a9a17331248f1d5b970e155b825213df",
+        "directory": "nuclei-templates"
+      },
+      "network": "Data only; it is read by Nuclei.",
+      "added": "2026-12-04",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "testssl",
+      "name": "testssl.sh",
+      "purpose": "TLS protocol, cipher, certificate and known-weakness checks for any TLS service.",
+      "homepage": "https://github.com/testssl/testssl.sh",
+      "licence": {"spdx": "GPL-2.0-only", "evidence": "LICENSE and the header of testssl.sh at the pinned commit, which says GPLv2", "checked": "2026-12-24", "notes": "Run as a separate program; none of its code is copied here."},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "git",
+        "url": "https://github.com/testssl/testssl.sh",
+        "tag": "v3.2.5",
+        "commit": "4f17be931a9d60f3f987975aea8221f1a8eaf7aa",
+        "directory": "testssl",
+        "links": {"testssl.sh": "testssl.sh"}
+      },
+      "system": [
+        {"command": "bash", "package": "bash"},
+        {"command": "hexdump", "package": "bsdextrautils"},
+        {"command": "openssl", "package": "openssl"}
+      ],
+      "network": "Connects to the target address it is given with --ip. Traced on 2026-12-24: no connection to anything else. It looks up DNS records for the host name through this machine's resolver. Certificate revocation lookups (--phone-out) are off.",
+      "detector": "testssl",
+      "added": "2026-12-04",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "nmap",
+      "name": "Nmap",
+      "purpose": "Service and version detection on open ports, with its default scripts that are marked safe.",
+      "homepage": "https://nmap.org/",
+      "licence": {
+        "spdx": "LicenseRef-Nmap",
+        "evidence": "/usr/share/doc/nmap/copyright in the Ubuntu 24.04 package, read in full on 2026-12-24",
+        "checked": "2026-12-24",
+        "notes": "GPL version 2 with Nmap's own clarifications and exceptions. That text counts a program as a derivative work if it is designed specifically to run Nmap and parse the results. asec therefore runs Nmap as it runs any registered command, keeps Nmap's own report as evidence and does not read or parse it. Do not add an Nmap output parser, or bundle Nmap, without a decision from the repository owner; the Nmap project sells a licence for that use. This is a reading of the text, not legal advice."
+      },
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {"method": "apt", "package": "nmap", "minimum_version": "7.80", "binary": "nmap"},
+      "network": "Connects to the addresses in the targets file it is given. Name lookups are off (-n) and scripts that contact third parties are left out. Traced on 2026-12-24: no connection to anything else.",
+      "detector": "nmap",
+      "added": "2026-12-24",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "ssh-audit",
+      "name": "ssh-audit",
+      "purpose": "Reads an SSH server's banner and offered algorithms and flags weak or broken ones.",
+      "homepage": "https://github.com/jtesta/ssh-audit",
+      "licence": {"spdx": "MIT", "evidence": "licence field and classifier of the 3.9.0 release on PyPI", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "pip",
+        "package": "ssh-audit",
+        "version": "3.9.0",
+        "requirements": "tools/requirements/ssh-audit.txt",
+        "binary": "ssh-audit"
+      },
+      "network": "Connects to the one address and port it is given. Traced on 2026-12-24: no connection to anything else. Its connection-rate and DHEat tests are denial-of-service tests and are never used here.",
+      "detector": "ssh-audit",
+      "added": "2026-12-24",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "gitleaks",
+      "name": "Gitleaks",
+      "purpose": "Finds credentials and keys in files and in Git history.",
+      "homepage": "https://github.com/gitleaks/gitleaks",
+      "licence": {"spdx": "MIT", "evidence": "LICENSE in the Go module at the pinned version", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "go-install",
+        "module": "github.com/zricethezav/gitleaks/v8",
+        "package": "github.com/zricethezav/gitleaks/v8",
+        "version": "v8.30.1",
+        "h1": "h1:PmEvCfVI7ti9dV3s5aMZUY7sS2GxRvG3yzih7E+cS3w=",
+        "binary": "gitleaks"
+      },
+      "system": [{"command": "git", "package": "git"}],
+      "network": "None. Traced on 2026-12-24: no network connection at all. Always run with --redact, so reports hold the place of a secret and never its value. To read history it runs the system's git, which is given a clean copy of the repository and never the repository itself.",
+      "detector": "gitleaks",
+      "added": "2026-12-24",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "osv-scanner",
+      "name": "OSV-Scanner",
+      "purpose": "Checks the packages in lockfiles against the OSV vulnerability database.",
+      "homepage": "https://github.com/google/osv-scanner",
+      "licence": {"spdx": "Apache-2.0", "evidence": "LICENSE in the Go module at the pinned version", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "go-install",
+        "module": "github.com/google/osv-scanner/v2",
+        "package": "github.com/google/osv-scanner/v2/cmd/osv-scanner",
+        "version": "v2.8.1",
+        "h1": "h1:sojTzmROdJ3yz5ryUFW2We/xNa+NnEKE7HgrN6xIAaA=",
+        "binary": "osv-scanner"
+      },
+      "network": "Sends the name, version and ecosystem of each package it finds to api.osv.dev, a service run by Google; for a dependency that a lockfile pins to a commit of a Git repository it can send that commit's id instead. It then asks for the advisories the service named, and sends nothing else: no code, no file name or path, and no address of a repository or registry. Private packages are sent by name like any other, and the name of a Go module is the address it is fetched from. Recorded on 2026-12-24 with a stand-in for that service, and again by every detector check. Only its readers for lockfiles and bills of materials are switched on: left to its defaults it also sends the paths and hashes of C and C++ files in directories such as libs/ and vendor/. An engagement must approve the service under external_services before it runs.",
+      "detector": "osv-scanner",
+      "added": "2026-12-24",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "actionlint",
+      "name": "actionlint",
+      "purpose": "Checks GitHub Actions workflow files for mistakes, including untrusted input used in scripts.",
+      "homepage": "https://github.com/rhysd/actionlint",
+      "licence": {"spdx": "MIT", "evidence": "LICENSE.txt in the Go module at the pinned version", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "go-install",
+        "module": "github.com/rhysd/actionlint",
+        "package": "github.com/rhysd/actionlint/cmd/actionlint",
+        "version": "v1.7.12",
+        "h1": "h1:vQ4GeJN86C0QH+gTUQcs8McmK62OLT3kmakPMtEWYnY=",
+        "binary": "actionlint"
+      },
+      "network": "None. Traced on 2026-12-24: no network connection at all.",
+      "detector": "actionlint",
+      "added": "2026-12-24",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "zizmor",
+      "name": "zizmor",
+      "purpose": "Audits GitHub Actions workflows for security weaknesses such as script injection and over-broad permissions.",
+      "homepage": "https://github.com/zizmorcore/zizmor",
+      "licence": {"spdx": "MIT", "evidence": "licence field of the 1.33.1 release on PyPI", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "session",
+      "install": {
+        "method": "pip",
+        "package": "zizmor",
+        "version": "1.33.1",
+        "requirements": "tools/requirements/zizmor.txt",
+        "binary": "zizmor"
+      },
+      "network": "None as run here (--offline). Traced on 2026-12-24: no network connection at all.",
+      "detector": "zizmor",
+      "added": "2026-12-24",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "zap-baseline",
+      "name": "ZAP baseline scan",
+      "purpose": "Passive web scan from a GitHub Actions workflow in the repository that owns the site.",
+      "homepage": "https://github.com/zaproxy/action-baseline",
+      "licence": {"spdx": "Apache-2.0", "evidence": "LICENSE at the pinned commit", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "github-actions",
+      "install": {
+        "method": "github-action",
+        "repository": "zaproxy/action-baseline",
+        "tag": "v0.15.0",
+        "commit": "de8ad967d3548d44ef623df22cf95c3b0baf8b25",
+        "image": {
+          "name": "ghcr.io/zaproxy/zaproxy",
+          "digest": "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+        }
+      },
+      "network": "Runs on a GitHub-hosted runner and connects to the target from there.",
+      "added": "2026-12-04",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "zap-full-scan",
+      "name": "ZAP full scan",
+      "purpose": "Active web scan for staging only, from a GitHub Actions workflow in the repository that owns the site.",
+      "homepage": "https://github.com/zaproxy/action-full-scan",
+      "licence": {"spdx": "Apache-2.0", "evidence": "LICENSE at the pinned commit", "checked": "2026-12-24"},
+      "status": "adopted",
+      "runs_in": "github-actions",
+      "install": {
+        "method": "github-action",
+        "repository": "zaproxy/action-full-scan",
+        "tag": "v0.13.0",
+        "commit": "3c58388149901b9a03b7718852c5ba889646c27c",
+        "image": {
+          "name": "ghcr.io/zaproxy/zaproxy",
+          "digest": "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c"
+        }
+      },
+      "network": "Runs on a GitHub-hosted runner and attacks the target from there. Staging only.",
+      "added": "2026-12-04",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "pentagi",
+      "name": "PentAGI (open-source edition)",
+      "purpose": "Autonomous penetration-testing agent for a disposable staging copy, on a dedicated machine the owner runs.",
+      "homepage": "https://github.com/vxcontrol/pentagi",
+      "licence": {"spdx": "MIT", "evidence": "LICENSE at the pinned commit", "checked": "2026-12-24", "notes": "The source is MIT; the packaged product has its own EULA v1.0. See DYNAMIC-TESTING.md."},
+      "status": "adopted",
+      "runs_in": "owner-vm",
+      "install": {
+        "method": "manual",
+        "repository": "vxcontrol/pentagi",
+        "tag": "v2.3.0",
+        "commit": "bfe9bf15a5748c71d265cad6c1ef8eab293ce98b",
+        "instructions": "Follow references/DYNAMIC-TESTING.md, section PentAGI. It never runs in an assistant's session."
+      },
+      "network": "Runs exploit tools and sends target data to the model provider configured on that machine.",
+      "added": "2026-12-11",
+      "reviewed": "2026-12-24"
+    },
+    {
+      "id": "naabu",
+      "name": "naabu",
+      "purpose": "Fast port scanner. Listed as an alternative for port discovery on large ranges.",
+      "homepage": "https://github.com/projectdiscovery/naabu",
+      "licence": {"spdx": null, "evidence": "not yet read", "checked": null},
+      "status": "candidate",
+      "runs_in": "session",
+      "install": {"method": "manual", "instructions": "Not adopted. Needs the libpcap headers to build, a licence check, a pin and a passing detector check."},
+      "network": "Not yet reviewed.",
+      "added": "2026-12-24"
+    },
+    {
+      "id": "semgrep",
+      "name": "Semgrep",
+      "purpose": "Static analysis of source code with community rules, to complement the /security-review pass.",
+      "homepage": "https://github.com/semgrep/semgrep",
+      "licence": {"spdx": null, "evidence": "not yet read; the engine and the rule sets have separate terms", "checked": null},
+      "status": "candidate",
+      "runs_in": "session",
+      "install": {"method": "manual", "instructions": "Not adopted. Read the engine licence and the licence of each rule set first: rule terms differ from the engine's."},
+      "network": "Not yet reviewed. It can fetch rules and report metrics unless told not to.",
+      "added": "2026-12-24"
+    },
+    {
+      "id": "trivy",
+      "name": "Trivy",
+      "purpose": "Scans container images, file systems and infrastructure-as-code for vulnerabilities and misconfiguration.",
+      "homepage": "https://github.com/aquasecurity/trivy",
+      "licence": {"spdx": null, "evidence": "not yet read", "checked": null},
+      "status": "candidate",
+      "runs_in": "session",
+      "install": {"method": "manual", "instructions": "Not adopted. Needs a licence check, a pin, a review of where it downloads its databases from, and a passing detector check."},
+      "network": "Not yet reviewed. It downloads vulnerability databases.",
+      "added": "2026-12-24"
+    },
+    {
+      "id": "trufflehog",
+      "name": "TruffleHog",
+      "purpose": "Finds credentials and can check whether they still work. Listed for comparison with Gitleaks.",
+      "homepage": "https://github.com/trufflesecurity/trufflehog",
+      "licence": {"spdx": null, "evidence": "not yet read", "checked": null},
+      "status": "candidate",
+      "runs_in": "session",
+      "install": {"method": "manual", "instructions": "Not adopted. Checking whether a found credential works means using it against a third party, which no engagement here allows without that party's permission; any adoption must switch verification off."},
+      "network": "Not yet reviewed. Verification contacts the services the credentials belong to.",
+      "added": "2026-12-24"
+    },
+    {
+      "id": "checkov",
+      "name": "Checkov",
+      "purpose": "Checks Terraform, CloudFormation, Kubernetes and other infrastructure-as-code for insecure settings.",
+      "homepage": "https://github.com/bridgecrewio/checkov",
+      "licence": {"spdx": null, "evidence": "not yet read", "checked": null},
+      "status": "candidate",
+      "runs_in": "session",
+      "install": {"method": "manual", "instructions": "Not adopted. Needs a licence check, hash-pinned dependencies, a review of its network use and a passing detector check."},
+      "network": "Not yet reviewed.",
+      "added": "2026-12-24"
+    },
+    {
+      "id": "lynis",
+      "name": "Lynis",
+      "purpose": "Audits the hardening of a Unix host from the inside.",
+      "homepage": "https://github.com/CISOfy/lynis",
+      "licence": {"spdx": null, "evidence": "not yet read", "checked": null},
+      "status": "candidate",
+      "runs_in": "session",
+      "install": {"method": "manual", "instructions": "Not adopted. It runs on the host it audits, which needs a way to reach that host under an engagement; that is not built yet."},
+      "network": "Not yet reviewed.",
+      "added": "2026-12-24"
+    }
+  ],
+  "profiles": [
+    {
+      "id": "web-exposure",
+      "tool": "nuclei",
+      "title": "Exposed files and misconfiguration",
+      "description": "Asks a web host for well-known paths that should not be public (backups, configuration, version-control folders, admin panels) and checks for common misconfiguration and takeover conditions. Measured on 2026-12-24 against a local fixture: 1,121 templates and about 3,200 requests to the one host, nearly all GET; seven were POST or DELETE.",
+      "risk": "active",
+      "layer": "application",
+      "target_kinds": ["host", "ip"],
+      "any_path": true,
+      "requests": {"mode": "rate", "default_rate": 2, "estimate": 3500},
+      "timeout_seconds": 14400,
+      "argv": [
+        "{bin:nuclei}", "-u", "{base_url}", "-t", "{tool:nuclei-templates}/http",
+        "-tags", "exposure,misconfig,takeover", "-s", "medium,high,critical",
+        "-etags", "dos,fuzz,intrusive,bruteforce,oast,headless",
+        "-tc", "!contains(http_method,'POST') && !contains(http_method,'PUT') && !contains(http_method,'DELETE') && !contains(http_method,'PATCH')",
+        "-dut", "-fhr", "-r", "{resolvers_file}", "-rl", "{rate_count}", "-rld", "{rate_seconds}s",
+        "-c", "{concurrency}", "-mhe", "5", "-ni", "-duc", "-nc", "-or", "-jsonl", "-o", "{out}/nuclei.jsonl"
+      ],
+      "env": {
+        "NUCLEI_TEMPLATES_DIR": "{tool:nuclei-templates}",
+        "DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_GITHUB_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_GITLAB_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_AWS_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_AZURE_DOWNLOAD": "true"
+      },
+      "copy": {"{home}/.config/nuclei/.nuclei-ignore": "{tool:nuclei-templates}/.nuclei-ignore"},
+      "options": {"scheme": "http or https. Default: https, or http when the target's port is 80."},
+      "parser": "nuclei",
+      "coverage_domains": ["Inventory and architecture", "HTTP and browser boundaries", "Domain and edge"],
+      "notes": "Redirects are followed on the same host and port only (-fhr). Names are looked up through a resolver that answers only for the host the guard checked."
+    },
+    {
+      "id": "web-known-exploited",
+      "tool": "nuclei",
+      "title": "Known exploited vulnerabilities",
+      "description": "Checks a web host for vulnerabilities on the CISA known-exploited list by sending the request that detects each one. These are crafted requests, many of them POST: detection, not exploitation for access, and templates tagged intrusive, dos, fuzz or bruteforce are left out. Measured on 2026-12-24 against a local fixture: 381 templates and about 1,800 requests.",
+      "risk": "active",
+      "layer": "application",
+      "target_kinds": ["host", "ip"],
+      "any_path": true,
+      "requests": {"mode": "rate", "default_rate": 2, "estimate": 2000},
+      "timeout_seconds": 14400,
+      "argv": [
+        "{bin:nuclei}", "-u", "{base_url}", "-t", "{tool:nuclei-templates}/http",
+        "-tags", "kev", "-s", "medium,high,critical",
+        "-etags", "dos,fuzz,intrusive,bruteforce,oast,headless",
+        "-dut", "-fhr", "-r", "{resolvers_file}", "-rl", "{rate_count}", "-rld", "{rate_seconds}s",
+        "-c", "{concurrency}", "-mhe", "5", "-ni", "-duc", "-nc", "-or", "-jsonl", "-o", "{out}/nuclei.jsonl"
+      ],
+      "env": {
+        "NUCLEI_TEMPLATES_DIR": "{tool:nuclei-templates}",
+        "DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_GITHUB_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_GITLAB_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_AWS_DOWNLOAD": "true",
+        "DISABLE_NUCLEI_TEMPLATES_AZURE_DOWNLOAD": "true"
+      },
+      "copy": {"{home}/.config/nuclei/.nuclei-ignore": "{tool:nuclei-templates}/.nuclei-ignore"},
+      "options": {"scheme": "http or https. Default: https, or http when the target's port is 80."},
+      "parser": "nuclei",
+      "coverage_domains": ["Dependencies and registries", "Hosts, containers and orchestration", "Inventory and architecture"]
+    },
+    {
+      "id": "tls-certificate",
+      "tool": "testssl",
+      "title": "TLS certificate",
+      "description": "Reads the certificate a TLS service presents and checks its chain, host name, dates and key. Measured on 2026-12-24 against a local fixture: 32 connections in about ten seconds.",
+      "risk": "safe",
+      "layer": "application",
+      "target_kinds": ["host", "ip"],
+      "per_address": true,
+      "default_port": 443,
+      "requests": {"mode": "estimate", "estimate": 60, "peak_rate": 5},
+      "timeout_seconds": 300,
+      "argv": [
+        "{bin:testssl.sh}", "--quiet", "--color", "0", "--warnings", "off", "--connect-timeout", "10",
+        "--openssl-timeout", "10", "--jsonfile", "{out}/testssl-{n}.json", "--ip", "{address}", "-S", "{hostport}"
+      ],
+      "parser": "testssl",
+      "coverage_domains": ["Domain and edge", "Cryptography and secrets"]
+    },
+    {
+      "id": "tls-full",
+      "tool": "testssl",
+      "title": "TLS full audit",
+      "description": "Every testssl.sh check: protocols, ciphers, certificate, HTTP security headers and known TLS weaknesses. Measured on 2026-12-24 against a local fixture: 167 connections in about a minute. A server that offers more protocols and ciphers takes more.",
+      "risk": "active",
+      "layer": "application",
+      "target_kinds": ["host", "ip"],
+      "per_address": true,
+      "default_port": 443,
+      "requests": {"mode": "estimate", "estimate": 500, "peak_rate": 5},
+      "timeout_seconds": 1800,
+      "argv": [
+        "{bin:testssl.sh}", "--quiet", "--color", "0", "--warnings", "off", "--connect-timeout", "10",
+        "--openssl-timeout", "10", "--jsonfile", "{out}/testssl-{n}.json", "--ip", "{address}", "{hostport}"
+      ],
+      "parser": "testssl",
+      "coverage_domains": ["Domain and edge", "Cryptography and secrets", "HTTP and browser boundaries"]
+    },
+    {
+      "id": "http-headers",
+      "tool": "asec",
+      "title": "HTTP response headers and certificate",
+      "description": "Fetches one URL once from each address the host has and checks the security headers and cookie flags in the answer. Over HTTPS it also reports a certificate this machine cannot verify, and one that is close to its end: less than a fifth of its lifetime left, or less than thirty days where a fifth is more than that. It does not grade protocols or ciphers; tls-certificate and tls-full do. It requests only the URL it is given and follows no redirect, so it suits a scope that covers part of a site. A second request is made only when the certificate cannot be verified.",
+      "risk": "safe",
+      "layer": "application",
+      "target_kinds": ["url", "host"],
+      "per_address": true,
+      "requests": {"mode": "estimate", "estimate": 2, "peak_rate": 1},
+      "timeout_seconds": 60,
+      "builtin": "http-headers",
+      "coverage_domains": ["Cryptography and secrets", "HTTP and browser boundaries"]
+    },
+    {
+      "id": "ssh-audit",
+      "tool": "ssh-audit",
+      "title": "SSH server algorithms",
+      "description": "Connects to an SSH server, reads its banner and the algorithms it offers, and flags weak or broken ones. It does not try to log in. The connection-rate test is skipped.",
+      "risk": "safe",
+      "layer": "application",
+      "target_kinds": ["host", "ip"],
+      "per_address": true,
+      "default_port": 22,
+      "requests": {"mode": "estimate", "estimate": 10, "peak_rate": 5},
+      "timeout_seconds": 120,
+      "argv": ["{bin:ssh-audit}", "-j", "-n", "--skip-rate-test", "-t", "10", "-p", "{port}", "{address}"],
+      "ok_exit_codes": [0, 2, 3],
+      "parser": "ssh-audit",
+      "coverage_domains": ["Hosts, containers and orchestration", "Cryptography and secrets"]
+    },
+    {
+      "id": "net-ports",
+      "tool": "asec",
+      "title": "Open TCP ports",
+      "description": "Tries a TCP connection to 65 common service ports on each address, at the approved rate, and records which are open and the first bytes a service sends. It sends nothing itself. It stops when the request budget is used up and says how much it did not reach.",
+      "risk": "active",
+      "layer": "network",
+      "target_kinds": ["ip", "cidr", "host"],
+      "excludes": true,
+      "requests": {"mode": "rate", "default_rate": 10, "counts": true},
+      "timeout_seconds": 14400,
+      "builtin": "tcp-ports",
+      "options": {"ports": "Comma-separated ports and ranges to try instead of the built-in list, such as 22,80,443,8000-8100."},
+      "coverage_domains": ["Inventory and architecture", "Hosts, containers and orchestration", "Databases and storage"]
+    },
+    {
+      "id": "net-services",
+      "tool": "nmap",
+      "title": "Service detection",
+      "description": "Nmap connect scan of the 100 most common ports with light version detection. The port scan is held to the approved rate and makes at most two attempts for each port; version probes then go to the ports found open and are not counted. Nmap's own report is kept as evidence for a person to read: asec does not parse it.",
+      "risk": "active",
+      "layer": "network",
+      "target_kinds": ["ip", "cidr", "host"],
+      "excludes": true,
+      "requests": {"mode": "rate", "default_rate": 10, "per_host": 200},
+      "timeout_seconds": 14400,
+      "argv": [
+        "{bin:nmap}", "-sT", "-n", "-Pn", "-sV", "--version-light", "--top-ports", "100",
+        "--max-rate", "{rate}", "--max-retries", "1", "--host-timeout", "15m",
+        "-iL", "{targets_file}", "--excludefile", "{exclude_file}",
+        "-oX", "{out}/nmap.xml", "-oN", "{out}/nmap.txt", "--noninteractive"
+      ],
+      "coverage_domains": ["Inventory and architecture", "Hosts, containers and orchestration"]
+    },
+    {
+      "id": "net-services-scripts",
+      "tool": "nmap",
+      "title": "Service detection with safe scripts",
+      "description": "As net-services, and also runs the Nmap scripts that are both in its default set and marked safe, leaving out any that contact third parties. Nmap's own report is kept as evidence for a person to read.",
+      "risk": "active",
+      "layer": "network",
+      "target_kinds": ["ip", "cidr", "host"],
+      "excludes": true,
+      "requests": {"mode": "rate", "default_rate": 10, "per_host": 200},
+      "timeout_seconds": 14400,
+      "argv": [
+        "{bin:nmap}", "-sT", "-n", "-Pn", "-sV", "--version-light", "--top-ports", "100",
+        "--script", "default and safe and not external",
+        "--max-rate", "{rate}", "--max-retries", "1", "--host-timeout", "15m",
+        "-iL", "{targets_file}", "--excludefile", "{exclude_file}",
+        "-oX", "{out}/nmap.xml", "-oN", "{out}/nmap.txt", "--noninteractive"
+      ],
+      "coverage_domains": ["Inventory and architecture", "Hosts, containers and orchestration"]
+    },
+    {
+      "id": "dns-email",
+      "tool": "asec",
+      "title": "DNS and e-mail records",
+      "description": "Looks up a domain's public records through this machine's name servers and checks SPF, DMARC, mail servers and certificate-issuer limits (CAA). It notes whether this machine's resolver validated the answers with DNSSEC, and does not check DKIM. Nothing is sent to the domain's own systems.",
+      "risk": "passive",
+      "layer": "dns",
+      "target_kinds": ["host"],
+      "requests": {"mode": "none"},
+      "timeout_seconds": 120,
+      "builtin": "dns-email",
+      "coverage_domains": ["Domain and edge", "Email and human processes"]
+    },
+    {
+      "id": "secrets",
+      "tool": "gitleaks",
+      "title": "Secrets in files",
+      "description": "Searches the files of a directory for credentials and keys. Reports where each one is, never its value.",
+      "risk": "passive",
+      "layer": "code",
+      "target_kinds": ["path"],
+      "requests": {"mode": "none"},
+      "timeout_seconds": 1800,
+      "argv": [
+        "{bin:gitleaks}", "dir", "--redact", "--ignore-gitleaks-allow", "--no-banner", "--no-color",
+        "--report-format", "json", "--report-path", "{out}/gitleaks.json", "--exit-code", "0",
+        "--max-target-megabytes", "25", "{path}"
+      ],
+      "env": {"GITLEAKS_CONFIG_TOML": "[extend]\nuseDefault = true\n"},
+      "own_settings": [".gitleaksignore"],
+      "notes": "Files larger than 25 MB are not searched; each one is named in a warning. Links are not followed. The .git directory is not searched, so a credential in .git/config is not found. Gitleaks' own rules pass over some kinds of file, and they are used as they are: images, fonts, PDF and Office documents, some binary formats, the lockfiles of npm, Yarn, pnpm, Deno, Pipenv, Poetry, Go and Gradle, node_modules, Python virtual environments, Go's vendor directories for well-known hosts, a few well-known JavaScript libraries and any file named gitleaks.toml. A secret in one of those is not found. A gitleaks:allow comment beside a secret does not hide it, and the project's own .gitleaks.toml is not applied: neither its exceptions nor any rule it adds. A .gitleaksignore file at the top of the directory is applied, because Gitleaks has no way to disregard it; the run warns when one is there.",
+      "parser": "gitleaks",
+      "coverage_domains": ["Cryptography and secrets", "Source control and CI/CD"]
+    },
+    {
+      "id": "secrets-history",
+      "tool": "gitleaks",
+      "title": "Secrets in Git history",
+      "description": "Searches every commit of a Git repository for credentials and keys, including ones that were later removed. Reports where each one is, never its value.",
+      "risk": "passive",
+      "layer": "code",
+      "target_kinds": ["path"],
+      "requests": {"mode": "none"},
+      "timeout_seconds": 3600,
+      "argv": [
+        "{bin:gitleaks}", "git", "--redact", "--ignore-gitleaks-allow", "--no-banner", "--no-color",
+        "--report-format", "json", "--report-path", "{out}/gitleaks-{n}.json", "--exit-code", "0",
+        "--log-opts={history_options}", "{repository}"
+      ],
+      "env": {"GITLEAKS_CONFIG_TOML": "[extend]\nuseDefault = true\n"},
+      "parser": "gitleaks",
+      "coverage_domains": ["Cryptography and secrets", "Source control and CI/CD"],
+      "notes": "The history is read from a clean copy made with git clone --no-local, never from the directory itself: Git obeys the settings a repository carries, and some of them make it run programs. The directory must be the top of the repository and hold all of its own history; a linked worktree, a submodule, a partial clone or a repository that borrows objects from another is not read. The project's own Gitleaks settings (.gitleaks.toml, .gitleaksignore) are not applied, a gitleaks:allow comment beside a secret does not hide it, and each commit is searched as it is, whatever a replacement ref says. Besides every branch and tag, the search covers every stash and the commits that only a reflog still names because they were amended or reset away. With Git 2.36 or later on this machine it also covers what a merge commit itself changed, in a second pass for a merge of more than two branches; with an older Git a warning says that it does not. Commits that neither a ref nor a reflog names any more are not searched. Gitleaks' own rules pass over some kinds of file, and they are used as they are: images, fonts, PDF and Office documents, some binary formats, the lockfiles of npm, Yarn, pnpm, Deno, Pipenv, Poetry, Go and Gradle, node_modules, Python virtual environments, Go's vendor directories for well-known hosts, a few well-known JavaScript libraries and any file named gitleaks.toml. A secret in one of those is not found."
+    },
+    {
+      "id": "dependencies",
+      "tool": "osv-scanner",
+      "title": "Vulnerable dependencies",
+      "description": "Reads the lockfiles in a directory and asks the OSV database which packages have known vulnerabilities. Package names, versions and ecosystems leave this machine for api.osv.dev, and the commit id of a dependency pinned to one; nothing else does.",
+      "risk": "passive",
+      "layer": "code",
+      "target_kinds": ["path"],
+      "requests": {"mode": "none"},
+      "timeout_seconds": 900,
+      "argv": [
+        "{bin:osv-scanner}", "scan", "source", "--recursive", "--no-resolve", "--no-call-analysis=all",
+        "--allow-no-lockfiles", "--no-ignore", "--x-no-default-plugins", "--x-plugins", "lockfile",
+        "--x-plugins", "sbom", "--config", "{blank}", "--format", "json", "--output-file", "{out}/osv.json",
+        "{path}"
+      ],
+      "ok_exit_codes": [0, 1],
+      "external_services": ["api.osv.dev"],
+      "notes": "Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. A .gitignore in the project is not consulted, so a lockfile that it names is scanned like any other. That includes a lockfile or a bill of materials which an installed package carries with it, in a virtual environment or a vendor directory: it is reported under its own path. OSV-Scanner itself passes over JavaScript lockfiles inside node_modules. Links are not followed. A lockfile it cannot read is left out: when the run completes it is named in a warning, and when nothing else was found the run fails instead. The project's own osv-scanner.toml files are not applied, so they cannot hide a package or a vulnerability. Only the readers for lockfiles and bills of materials run. OSV-Scanner's other readers are off because of what they send: left on, one describes the C and C++ files in directories such as libs/ and vendor/ to api.osv.dev, by path and hash, to guess which library they are a copy of. A vulnerable library that was copied into the project as source is therefore not found.",
+      "parser": "osv-scanner",
+      "coverage_domains": ["Dependencies and registries"]
+    },
+    {
+      "id": "workflows-lint",
+      "tool": "actionlint",
+      "title": "GitHub Actions workflow mistakes",
+      "description": "Checks the workflow files under .github/workflows for errors, including untrusted event text used directly in a script.",
+      "risk": "passive",
+      "layer": "code",
+      "target_kinds": ["path"],
+      "requests": {"mode": "none"},
+      "timeout_seconds": 300,
+      "argv": [
+        "{bin:actionlint}", "-no-color", "-shellcheck=", "-pyflakes=", "-config-file", "{blank}",
+        "-format", "{{{{json .}}}}", "{files:.github/workflows/*.yml}", "{files:.github/workflows/*.yaml}"
+      ],
+      "ok_exit_codes": [0, 1],
+      "notes": "The project's own actionlint settings (.github/actionlint.yaml) are not applied, so they cannot hide a finding. A runner label that the project declares there is therefore reported as unknown: mark such a finding as a false positive. The checks that actionlint hands to other programs (shellcheck, pyflakes) are switched off.",
+      "parser": "actionlint",
+      "coverage_domains": ["Source control and CI/CD"]
+    },
+    {
+      "id": "workflows-audit",
+      "tool": "zizmor",
+      "title": "GitHub Actions workflow security",
+      "description": "Audits a repository's GitHub Actions workflows and action definitions, and its Dependabot and pre-commit settings, for script injection, dangerous triggers, over-broad token permissions and unpinned actions. Works offline.",
+      "risk": "passive",
+      "layer": "code",
+      "target_kinds": ["path"],
+      "requests": {"mode": "none"},
+      "timeout_seconds": 300,
+      "argv": ["{bin:zizmor}", "--offline", "--no-config", "--no-ignores", "--no-progress", "--no-exit-codes",
+               "--color", "never", "--format", "json",
+               "{files:.github/workflows/*.yml}", "{files:.github/workflows/*.yaml}",
+               "{files:.github/dependabot.yml}", "{files:.github/dependabot.yaml}",
+               "{files:**/action.yml}", "{files:**/action.yaml}",
+               "{files:.pre-commit-config.yaml}", "{files:.pre-commit-hooks.yaml}"],
+      "nothing_exit_codes": [3],
+      "parser": "zizmor",
+      "coverage_domains": ["Source control and CI/CD"],
+      "notes": "zizmor is handed the files by name, so one that .gitignore ignores is audited like any other, and a link is never followed. A file it cannot read as what its name says it is, is named in a warning and not audited. The project's own zizmor settings (zizmor.yml) and its zizmor: ignore comments are not applied, so neither can hide a finding; a stricter rule that the project sets for itself is not applied either."
+    }
+  ]
+}
