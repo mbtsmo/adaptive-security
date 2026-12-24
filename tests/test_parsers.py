@@ -148,13 +148,17 @@ class Gitleaks(Reports):
         self.assertNotIn("THIS-MUST-NOT-APPEAR", json.dumps(findings))
         self.assertEqual((findings[0]["rule"], findings[0]["location"], findings[0]["severity"]),
                          ("secret:github-pat", "app/settings.py:3", "high"))
+        # The advice is to revoke first. Removal alone is never presented as the fix.
+        self.assertIn("revokes and replaces it first. Removing it from the file does not make it safe again.",
+                      findings[0]["description"])
 
     def test_a_secret_in_history_names_its_commit(self):
         self.write("gitleaks.json", [{"RuleID": "aws-access-token", "File": "deploy.sh", "StartLine": 9,
                                       "Commit": "0123456789abcdef0123456789abcdef01234567"}])
         findings, _ = parsers.parse("gitleaks", self.context(path=self.code))
         self.assertEqual(findings[0]["location"], "deploy.sh:9 (commit 0123456789ab)")
-        self.assertIn("from history", findings[0]["description"])
+        self.assertIn("Removing it from the file, or from history, does not make it safe again.",
+                      findings[0]["description"])
 
     def test_a_report_that_is_not_a_list_is_an_error(self):
         self.write("gitleaks.json", {"error": "x"})

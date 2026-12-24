@@ -16,6 +16,7 @@ missing here (the tool, a command, the network). It is not a pass.
 import contextlib
 import json
 import os
+import re
 import secrets
 import shutil
 import ssl
@@ -301,9 +302,9 @@ def check_gitleaks(record, kit):
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
         (leaky, tidy, history, empty, quiet, linked, large, corners, replaced, partial, hushed, ruled,
-         excepted) = fixtures = [root / name for name in (
+         excepted, excused) = fixtures = [root / name for name in (
              "leaky", "tidy", "history", "empty", "quiet", "linked", "large", "corners", "replaced", "partial",
-             "hushed", "ruled", "excepted")]
+             "hushed", "ruled", "excepted", "excused")]
         for directory in fixtures:
             directory.mkdir()
         # Three ways for a project to tell Gitleaks to stay quiet: a comment on the line, rules of its
@@ -435,6 +436,40 @@ def check_gitleaks(record, kit):
                     record.add("Gitleaks stays quiet on a history with no secrets", not _rules(lab, result),
                                str(_rules(lab, result)))
 
+                # A repository that lists its own secret in a .gitleaksignore, by the name Gitleaks gave it.
+                run_git(excused, "init", "-q")
+                put(excused, "settings.py", f'TOKEN = "{_fake_token()}"\n', "add settings")
+                put(excused, "settings.py", 'TOKEN = os.environ["TOKEN"]\n', "read the token from the environment")
+                result = lab.run("secrets-history", str(excused))
+                names = sorted({item["Fingerprint"] for report in sorted(lab.evidence(result).glob("gitleaks-*.json"))
+                                for item in json.loads(report.read_text(encoding="utf-8"))
+                                if isinstance(item, dict) and item.get("Fingerprint")}) if result.record else []
+                if names:
+                    put(excused, ".gitleaksignore", "".join(f"{name}\n" for name in names), "pass over our token")
+                    # The control: Gitleaks on the repository itself, where it finds and obeys that file.
+                    (root / "control.json").unlink(missing_ok=True)
+                    subprocess.run(
+                        [result.record["invocations"][0]["argv"][0], "git", "--redact", "--no-banner", "--no-color",
+                         "--report-format", "json", "--report-path", str(root / "control.json"), "--exit-code", "0",
+                         str(excused)],
+                        check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=120, cwd=str(root),
+                        env={**runner._base_environment(root),
+                             "GITLEAKS_CONFIG_TOML": "[extend]\nuseDefault = true\n"})
+                    try:
+                        obeyed = json.loads((root / "control.json").read_text(encoding="utf-8")) == []
+                    except (OSError, ValueError):
+                        obeyed = False
+                    result = lab.run("secrets-history", str(excused))
+                    if record.ran("history scan completes on a repository with a .gitleaksignore file", result):
+                        record.add("the fixture's .gitleaksignore does hide the token from Gitleaks when it is "
+                                   "obeyed", obeyed, "the fixture no longer shows the danger, so the next check "
+                                                     "proves nothing")
+                        record.add("a project's .gitleaksignore does not hide a token from the history scan",
+                                   "secret:github-pat" in _rules(lab, result), str(_rules(lab, result)))
+                else:
+                    record.add("history scan reports the token of the .gitleaksignore fixture, by a name to list",
+                               False, f"the run was {result.status}: {result.detail}")
+
                 # The scanned repository's own settings: Git's can run programs, Gitleaks' can hide findings.
                 mark = root / "program-ran"
                 (history / ".gitattributes").write_text("*.py diff=fixture\n", encoding="utf-8")
@@ -561,7 +596,7 @@ def check_gitleaks(record, kit):
 
 # -- OSV-Scanner -------------------------------------------------------------
 
-# An advisory that exists only here. The stand-in for api.osv.dev names it for every package it is asked about.
+# An advisory that exists only here. The stand-in for api.osv.dev names it for the fixture's package.
 _OSV_ADVISORY = {
     "id": "ASEC-FIXTURE-0001", "modified": "2026-01-01T00:00:00Z", "published": "2026-01-01T00:00:00Z",
     "summary": "A fixture advisory", "details": "Not a real advisory: it exists only in asec's detector check.",
@@ -575,12 +610,37 @@ def _osv_answer(_method, path, body):
     """What the stand-in for api.osv.dev says."""
     if path.endswith("/querybatch") and isinstance(body, dict):
         named = {"id": _OSV_ADVISORY["id"], "modified": _OSV_ADVISORY["modified"]}
-        return {"results": [{"vulns": [named]} for _ in body.get("queries") or []]}
+        affected = _OSV_ADVISORY["affected"][0]["package"]["name"]
+        return {"results": [{"vulns": [named]} if _named(query) == affected else {}
+                            for query in body.get("queries") or []]}
     if path == "/v1/vulns/" + _OSV_ADVISORY["id"]:
         return _OSV_ADVISORY
     if "determineversion" in path:
         return {"matches": []}                    # no file is recognized
     return {}
+
+
+def _named(query):
+    """The package name in one of OSV-Scanner's queries, or None when it has none."""
+    package = query.get("package") if isinstance(query, dict) else None
+    return package.get("name") if isinstance(package, dict) else None
+
+
+def _osv_query_is_plain(query):
+    """Whether a query holds a package's name, ecosystem and version, or one commit id, and nothing more."""
+    if not isinstance(query, dict):
+        return False
+    if set(query) == {"commit"}:
+        return isinstance(query["commit"], str) and bool(_COMMIT_ID.fullmatch(query["commit"]))
+    return (set(query) == {"package", "version"} and isinstance(query["version"], str)
+            and isinstance(query["package"], dict) and set(query["package"]) == {"name", "ecosystem"}
+            and all(isinstance(value, str) for value in query["package"].values()))
+
+
+_COMMIT_ID = re.compile(r"[0-9a-f]{40}")
+# A dependency that a lockfile pins to a commit of a repository. Neither exists.
+_PINNED_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+_PINNED_FROM = "code.example.test"
 
 
 @contextlib.contextmanager
@@ -612,11 +672,19 @@ def check_osv_scanner(record, kit):
             "old", "unknown", "none", "linked", "cut", "cut-clean", "ignored", "described")]
         for directory in fixtures:
             directory.mkdir()
-        # A project with a lockfile, and a C file where a copied library would be.
+        # A project with two lockfiles, one of them with a dependency pinned to a commit of a
+        # repository, and a C file where a copied library would be.
         (described / "libs" / "copied").mkdir(parents=True)
         (described / "libs" / "copied" / "private_name.c").write_text("int fixture(void) { return 1; }\n",
                                                                       encoding="utf-8")
         (described / "requirements.txt").write_text("asec-detector-fixture-package==1.0.0\n", encoding="utf-8")
+        (described / "package-lock.json").write_text(json.dumps({
+            "name": "fixture", "version": "1.0.0", "lockfileVersion": 3, "packages": {
+                "": {"name": "fixture", "version": "1.0.0"},
+                "node_modules/pinned": {
+                    "version": "1.0.0",
+                    "resolved": f"git+ssh://git@{_PINNED_FROM}/private/pinned.git#{_PINNED_COMMIT}"}}}),
+            encoding="utf-8")
         # A project whose .gitignore names the one lockfile that lists a vulnerable package.
         for name, line in (("kept", "asec-detector-fixture-package==1.0.0\n"), ("hidden", "jinja2==2.4.1\n")):
             (ignored / name).mkdir()
@@ -673,7 +741,7 @@ def check_osv_scanner(record, kit):
             with lab_module.OutsideService(made["signed"], _osv_answer) as service, \
                     _proxy_only(service.proxy, made["authority"]):
                 result = lab.run("dependencies", str(described))
-                hosts, asked = sorted(set(service.hosts)), list(service.requests)
+                hosts, asked, heads = sorted(set(service.hosts)), list(service.requests), list(service.heads)
                 service.clear()
                 if result.record:
                     # The control: the same command with OSV-Scanner's own choice of readers.
@@ -686,15 +754,26 @@ def check_osv_scanner(record, kit):
                 questions = [item for item in asked if item != advisory]
                 queries = [query for _, _, body in questions if isinstance(body, dict)
                            for query in body.get("queries") or []]
-                plain = bool(queries) and all(
-                    method == "POST" and path == "/v1/querybatch" and isinstance(body, dict)
-                    and set(body) == {"queries"} for method, path, body in questions) and all(
-                    isinstance(query, dict) and set(query) == {"package", "version"}
-                    and isinstance(query["package"], dict) and set(query["package"]) == {"name", "ecosystem"}
-                    for query in queries)
                 shown = "; ".join(f"{method} {path} {str(body)[:300]}" for method, path, body in asked)
-                record.add("the dependency scan sends package names, versions and ecosystems, and nothing else",
-                           plain, shown or "no request was recorded")
+                record.add("the dependency scan sends a package's name, version and ecosystem, or the commit id "
+                           "of a dependency pinned to one, and nothing else",
+                           bool(queries) and all(
+                               method == "POST" and path == "/v1/querybatch" and isinstance(body, dict)
+                               and set(body) == {"queries"} for method, path, body in questions)
+                           and all(_osv_query_is_plain(query) for query in queries),
+                           shown or "no request was recorded")
+                record.add("the fixture has a dependency of each kind, so both were looked at",
+                           {"commit": _PINNED_COMMIT} in queries
+                           and any(_named(query) == "asec-detector-fixture-package" for query in queries), shown)
+                # Nothing about the directory itself: not its path, not a file's name, not where a
+                # dependency is fetched from. Looked for in every part of every request.
+                private = (str(root), "described", "private_name", "requirements.txt", "package-lock", _PINNED_FROM)
+                said = [f"{method} {path} {json.dumps(head)} {json.dumps(body)}" if not isinstance(body, bytes)
+                        else f"{method} {path} {json.dumps(head)} {body.decode('latin-1')}"
+                        for (method, path, body), head in zip(asked, heads, strict=True)]
+                told = sorted({word for word in private for text in said if word in text})
+                record.add("no request names the directory, a file in it or the repository a dependency "
+                           "comes from", bool(said) and not told, f"found in a request: {told}")
                 record.add("it then asks for the advisory it was told of, by its id", advisory in asked, shown)
                 found = [(item["rule"], item["severity"]) for item in lab.findings(result)]
                 record.add("an advisory that the service names becomes a finding with its severity",

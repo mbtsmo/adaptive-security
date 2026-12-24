@@ -203,7 +203,8 @@ class OutsideService:
     machine; `hosts` records each one. Requests are then read over TLS, kept in
     `requests` as (method, path, body), and answered with what
     `answer(method, path, body)` returns, as JSON. A body that is JSON is kept as
-    the object it describes.
+    the object it describes. `heads` holds the headers of each request, in the
+    same order.
 
     A tool that asks for a host the certificate is not for gives up at the
     handshake: the host is recorded, and no request is.
@@ -213,7 +214,7 @@ class OutsideService:
 
     def __init__(self, certificate, answer):
         self.certificate, self.answer = certificate, answer
-        self.hosts, self.requests = [], []
+        self.hosts, self.requests, self.heads = [], [], []
         self._lock = threading.Lock()
 
     def __enter__(self):
@@ -235,6 +236,7 @@ class OutsideService:
         with self._lock:
             self.hosts.clear()
             self.requests.clear()
+            self.heads.clear()
 
     def _accept(self):
         while True:
@@ -307,6 +309,7 @@ class OutsideService:
                     sent = body
                 with self._lock:
                     self.requests.append((method, path, sent))
+                    self.heads.append(headers)
                 raw = json.dumps(self.answer(method, path, sent)).encode("utf-8")
                 stream.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
                                + str(len(raw)).encode("ascii") + b"\r\n\r\n" + raw)

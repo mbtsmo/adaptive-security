@@ -8,7 +8,7 @@ import ssl
 import tempfile
 import unittest
 
-from asec import lab
+from asec import detectors, lab
 
 
 def ask(service, authority, host, method="POST", path="/v1/thing", body=None, headers=None):
@@ -44,6 +44,7 @@ class AStandInForAnOutsideService(unittest.TestCase):
         self.assertEqual(said, {"said": {"name": "example"}})
         self.assertEqual(service.hosts, ["service.test:443"])
         self.assertEqual(service.requests, [("POST", "/v1/thing", {"name": "example"})])
+        self.assertEqual([head["content-type"] for head in service.heads], ["application/json"])
 
     def test_a_compressed_body_is_recorded_as_what_it_says(self):
         service = self.service()
@@ -90,7 +91,50 @@ class AStandInForAnOutsideService(unittest.TestCase):
         service = self.service()
         ask(service, self.made["authority"], "service.test", body="{}")
         service.clear()
-        self.assertEqual((service.hosts, service.requests), ([], []))
+        self.assertEqual((service.hosts, service.requests, service.heads), ([], [], []))
+
+
+class WhatADependencyQueryMayHold(unittest.TestCase):
+    """The detector check for OSV-Scanner rests on this test of each query it records."""
+
+    COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+    def test_a_package_by_name_version_and_ecosystem_is_plain(self):
+        self.assertTrue(detectors._osv_query_is_plain(
+            {"package": {"name": "jinja2", "ecosystem": "PyPI"}, "version": "2.4.1"}))
+
+    def test_a_commit_id_alone_is_plain(self):
+        self.assertTrue(detectors._osv_query_is_plain({"commit": self.COMMIT}))
+
+    def test_anything_more_is_not(self):
+        package = {"name": "jinja2", "ecosystem": "PyPI"}
+        for name, query in (
+                ("a file path beside the package", {"package": package, "version": "2.4.1", "path": "/srv/app"}),
+                ("an address inside the package", {"package": {**package, "purl": "pkg:pypi/jinja2?vcs_url=x"},
+                                                   "version": "2.4.1"}),
+                ("a package and a commit", {"package": package, "version": "2.4.1", "commit": self.COMMIT}),
+                ("a commit and something else", {"commit": self.COMMIT, "repository": "https://code.example.test/x"}),
+                ("a branch name where a commit id belongs", {"commit": "main"}),
+                ("an address where a commit id belongs", {"commit": "https://code.example.test/private.git"}),
+                ("a commit id with something after it", {"commit": self.COMMIT + " /srv/app"}),
+                ("no version", {"package": package}),
+                ("a version that is not text", {"package": package, "version": {"path": "/srv/app"}}),
+                ("a name that is not text", {"package": {"name": ["jinja2", "/srv/app"], "ecosystem": "PyPI"},
+                                             "version": "2.4.1"}),
+                ("a list of file hashes", {"name": "copied", "file_hashes": [{"file_path": "/private_name.c"}]}),
+                ("nothing", {}),
+                ("not an object", "jinja2==2.4.1")):
+            with self.subTest(name):
+                self.assertFalse(detectors._osv_query_is_plain(query))
+
+    def test_the_stand_in_names_its_advisory_for_the_fixture_package_only(self):
+        answer = detectors._osv_answer("POST", "/v1/querybatch", {"queries": [
+            {"package": {"name": "asec-detector-fixture-package", "ecosystem": "PyPI"}, "version": "1.0.0"},
+            {"package": {"name": "another", "ecosystem": "PyPI"}, "version": "1.0.0"},
+            {"commit": self.COMMIT}]})
+        self.assertEqual([[item["id"] for item in result.get("vulns", [])] for result in answer["results"]],
+                         [["ASEC-FIXTURE-0001"], [], []])
+        self.assertEqual(detectors._osv_answer("GET", "/v1/vulns/ASEC-FIXTURE-0001", None)["id"], "ASEC-FIXTURE-0001")
 
 
 if __name__ == "__main__":

@@ -87,7 +87,7 @@ Finds credentials and keys in files and in Git history.
 
 Checks the packages in lockfiles against the OSV vulnerability database.
 
-- Network: Sends the name, version and ecosystem of each package it finds to api.osv.dev, a service run by Google, then asks it for the advisories it named, and sends nothing else. Recorded on 2026-12-24 with a stand-in for that service, and again by every detector check. Only its readers for lockfiles and bills of materials are switched on: left to its defaults it also sends the paths and hashes of C and C++ files in directories such as libs/ and vendor/. An engagement must approve the service under external_services before it runs.
+- Network: Sends the name, version and ecosystem of each package it finds to api.osv.dev, a service run by Google; for a dependency that a lockfile pins to a commit of a Git repository it can send that commit's id instead. It then asks for the advisories the service named, and sends nothing else: no code, no file name or path, and no address of a repository or registry. Private packages are sent by name like any other, and the name of a Go module is the address it is fetched from. Recorded on 2026-12-24 with a stand-in for that service, and again by every detector check. Only its readers for lockfiles and bills of materials are switched on: left to its defaults it also sends the paths and hashes of C and C++ files in directories such as libs/ and vendor/. An engagement must approve the service under external_services before it runs.
 - Source: <https://github.com/google/osv-scanner>
 
 ### actionlint (`actionlint`)
@@ -282,7 +282,7 @@ Searches every commit of a Git repository for credentials and keys, including on
 
 ### `dependencies`: Vulnerable dependencies
 
-Reads the lockfiles in a directory and asks the OSV database which packages have known vulnerabilities. Package names, versions and ecosystems leave this machine for api.osv.dev; nothing else does.
+Reads the lockfiles in a directory and asks the OSV database which packages have known vulnerabilities. Package names, versions and ecosystems leave this machine for api.osv.dev, and the commit id of a dependency pinned to one; nothing else does.
 
 - Requests: none to the target.
 - Sends data to api.osv.dev. The engagement must list that service as approved.

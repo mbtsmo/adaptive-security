@@ -159,7 +159,7 @@
         "h1": "h1:sojTzmROdJ3yz5ryUFW2We/xNa+NnEKE7HgrN6xIAaA=",
         "binary": "osv-scanner"
       },
-      "network": "Sends the name, version and ecosystem of each package it finds to api.osv.dev, a service run by Google, then asks it for the advisories it named, and sends nothing else. Recorded on 2026-12-24 with a stand-in for that service, and again by every detector check. Only its readers for lockfiles and bills of materials are switched on: left to its defaults it also sends the paths and hashes of C and C++ files in directories such as libs/ and vendor/. An engagement must approve the service under external_services before it runs.",
+      "network": "Sends the name, version and ecosystem of each package it finds to api.osv.dev, a service run by Google; for a dependency that a lockfile pins to a commit of a Git repository it can send that commit's id instead. It then asks for the advisories the service named, and sends nothing else: no code, no file name or path, and no address of a repository or registry. Private packages are sent by name like any other, and the name of a Go module is the address it is fetched from. Recorded on 2026-12-24 with a stand-in for that service, and again by every detector check. Only its readers for lockfiles and bills of materials are switched on: left to its defaults it also sends the paths and hashes of C and C++ files in directories such as libs/ and vendor/. An engagement must approve the service under external_services before it runs.",
       "detector": "osv-scanner",
       "added": "2026-12-24",
       "reviewed": "2026-12-24"
@@ -587,7 +587,7 @@
       "id": "dependencies",
       "tool": "osv-scanner",
       "title": "Vulnerable dependencies",
-      "description": "Reads the lockfiles in a directory and asks the OSV database which packages have known vulnerabilities. Package names, versions and ecosystems leave this machine for api.osv.dev; nothing else does.",
+      "description": "Reads the lockfiles in a directory and asks the OSV database which packages have known vulnerabilities. Package names, versions and ecosystems leave this machine for api.osv.dev, and the commit id of a dependency pinned to one; nothing else does.",
       "risk": "passive",
       "layer": "code",
       "target_kinds": ["path"],

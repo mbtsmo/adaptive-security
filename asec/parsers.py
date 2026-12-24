@@ -320,9 +320,9 @@ def gitleaks(context):
             "title": f"Secret in {file}: {_text(item.get('Description')) or _text(item.get('RuleID'))}",
             "severity": "high",
             "location": location,
-            "description": "Gitleaks matched a credential pattern here. Treat it as exposed: revoke and replace "
-                           "it, then remove it from the file" + (" and from history." if commit else ".")
-                           + settled,
+            "description": "Gitleaks matched a credential pattern here. Treat it as exposed: its owner revokes "
+                           "and replaces it first. Removing it from the file"
+                           + (", or from history," if commit else "") + " does not make it safe again." + settled,
             "detail": {"rule": _text(item.get("RuleID")), "file": file, "line": line,
                        "commit": commit or None, "date": _text(item.get("Date")) or None,
                        "entropy": item.get("Entropy") if isinstance(item.get("Entropy"), (int, float)) else None},
