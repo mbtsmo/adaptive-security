@@ -63,8 +63,11 @@ DENIED = {
     "osv-scanner": {"exact": {"--experimental-call-analysis", "--call-analysis", "fix"},
                     "prefix": ("--call-analysis",),
                     "why": "it builds and runs the code it scans, or rewrites its files"},
-    "gitleaks": {"exact": {"--follow-symlinks"}, "prefix": ("--follow-symlinks",),
-                 "why": "it reads through links that lead out of the directory in scope"},
+    "gitleaks": {"exact": {"--follow-symlinks", "-c", "--config", "-b", "--baseline-path", "-i",
+                           "--gitleaks-ignore-path"},
+                 "prefix": ("--follow-symlinks", "--config", "--baseline-path", "--gitleaks-ignore-path"),
+                 "why": "it reads through links that lead out of the directory in scope, or takes rules and "
+                        "exceptions from a file"},
     "zizmor": {"exact": {"--fix", "--gh-token", "--gh-hostname"},
                "prefix": ("--fix", "--gh-token", "--gh-hostname"),
                "why": "it rewrites the files it audits, or signs in to GitHub"},
@@ -89,11 +92,21 @@ REQUIRED = {
                ("-c", "{concurrency}", "the approved concurrency must be passed"),
                ("-t", None, "templates must come from the pinned checkout")),
     "testssl": (("--ip", "{address}", "the tool must connect to the address the guard checked"),),
-    "gitleaks": (("--redact", None, "secrets must never reach the report"),),
-    "osv-scanner": (("--no-resolve", None, "package registries must not be contacted"),
+    "gitleaks": (("--redact", None, "secrets must never reach the report"),
+                 ("--ignore-gitleaks-allow", None, "a comment in the scanned files must not hide a secret")),
+    "osv-scanner": (("--config", "{blank}", "the scanned project's own settings must not hide a package or "
+                                            "a vulnerability"),
+                    ("--no-resolve", None, "package registries must not be contacted"),
                     ("--no-call-analysis=all", None, "the scanned project must not be built or analysed with "
                                                      "its own toolchain, and uncalled findings must not be hidden")),
+    "zizmor": (("--no-config", None, "the scanned project's own settings must not switch an audit off"),
+               ("--no-ignores", None, "a comment in the scanned files must not hide a finding")),
+    "actionlint": (("-config-file", "{blank}", "the scanned project's own settings must not hide a finding"),
+                   ("-shellcheck=", None, "no other program may be run on the scripts in a workflow"),
+                   ("-pyflakes=", None, "no other program may be run on the scripts in a workflow")),
 }
+# Gitleaks takes its rules from here before it looks for a .gitleaks.toml in what it scans.
+GITLEAKS_ENVIRONMENT = {"GITLEAKS_CONFIG_TOML": "[extend]\nuseDefault = true\n"}
 NUCLEI_EXCLUDED_TAGS = ("dos", "fuzz", "intrusive", "bruteforce")
 NUCLEI_ENVIRONMENT = {"DISABLE_NUCLEI_TEMPLATES_PUBLIC_DOWNLOAD": "true", "NUCLEI_TEMPLATES_DIR": None}
 NMAP_SCRIPT_BANNED = ("dos", "brute", "exploit", "intrusive", "malware", "fuzzer", "vuln", "broadcast", "auth")
@@ -266,6 +279,10 @@ def _profile_problems(profile, tools):
         problems.append(f"{where}: Gitleaks reads history by running Git in the directory it is given, and Git "
                         "obeys that repository's own settings, which can run programs; give it {repository}, "
                         "the clean copy, and never {path}")
+    if tool["id"] == "gitleaks" and any(profile.get("env", {}).get(name) != value
+                                        for name, value in GITLEAKS_ENVIRONMENT.items()):
+        problems.append(f"{where}: env must set GITLEAKS_CONFIG_TOML to Gitleaks' own rules, so that a "
+                        ".gitleaks.toml in the scanned project is not applied")
     if tool["id"] == "gitleaks":
         chosen = "--log-opts={history_options}"
         if ("git" in argv[1:2]) != (chosen in argv) or any(

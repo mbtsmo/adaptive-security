@@ -43,6 +43,7 @@ PROFILES = [
     profile_raw("fake-spew", argv=["{bin:fake}", "spew", "{out}", "{path}"]),
     profile_raw("fake-fail", argv=["{bin:fake}", "fail", "{out}", "{path}"], parser="fake"),
     profile_raw("fake-files", argv=["{bin:fake}", "quiet", "{out}", "{files:conf/*.yml}"]),
+    profile_raw("fake-blank", argv=["{bin:fake}", "blank", "{out}", "{blank}", "{path}"]),
     NETWORK, SERVICE, OUTSIDE,
 ]
 
@@ -130,6 +131,15 @@ class CompletedRun(RunnerCase):
         quiet = self.run_profile("fake-quiet")
         self.assertEqual(quiet.status, "completed")
         self.assertIsNone(findings.load(self.lab.directory)[0]["absent_since"])
+
+    def test_a_tool_can_be_handed_a_blank_settings_file(self):
+        # For a scanner that would otherwise take its settings from the project it scans.
+        result = self.run_profile("fake-blank")
+        self.assertEqual(result.status, "completed", result.detail)
+        evidence = self.lab.evidence(result)
+        seen = json.loads((evidence / "blank.json").read_text(encoding="utf-8"))
+        self.assertEqual(seen, {"path": str(evidence / ".home" / "blank"), "size": 0})
+        self.assertFalse((evidence / ".home").exists(), "the throwaway directory was left behind")
 
     def test_the_tool_runs_with_a_scrubbed_environment_and_no_input(self):
         secret = {"AWS_SECRET_ACCESS_KEY": "do-not-leak", "GITHUB_TOKEN": "do-not-leak",

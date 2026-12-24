@@ -268,8 +268,8 @@ Looks up a domain's public records through this machine's name servers and check
 Searches the files of a directory for credentials and keys. Reports where each one is, never its value.
 
 - Requests: none to the target.
-- Warns when the scanned directory holds its own settings for the tool (`.gitleaks.toml`, `.gitleaksignore`), because they can hide findings.
-- Files larger than 25 MB are not searched; each one is named in a warning. Links are not followed.
+- Warns when the scanned directory holds its own settings for the tool (`.gitleaksignore`), because they can hide findings.
+- Files larger than 25 MB are not searched; each one is named in a warning. Links are not followed. A gitleaks:allow comment beside a secret does not hide it, and the project's own .gitleaks.toml is not applied: neither its exceptions nor any rule it adds. A .gitleaksignore file at the top of the directory is applied, because Gitleaks has no way to disregard it; the run warns when one is there.
 - Coverage domains: Cryptography and secrets, Source control and CI/CD.
 
 ### `secrets-history`: Secrets in Git history
@@ -277,7 +277,7 @@ Searches the files of a directory for credentials and keys. Reports where each o
 Searches every commit of a Git repository for credentials and keys, including ones that were later removed. Reports where each one is, never its value.
 
 - Requests: none to the target.
-- The history is read from a clean copy made with git clone --no-local, never from the directory itself: Git obeys the settings a repository carries, and some of them make it run programs. The directory must be the top of the repository and hold all of its own history; a linked worktree, a submodule, a partial clone or a repository that borrows objects from another is not read. The project's own Gitleaks settings (.gitleaks.toml, .gitleaksignore) are not applied, and each commit is searched as it is, whatever a replacement ref says. Besides every branch and tag, the search covers every stash and the commits that only a reflog still names because they were amended or reset away. With Git 2.36 or later on this machine it also covers what a merge commit itself changed, in a second pass for a merge of more than two branches; with an older Git a warning says that it does not. Commits that neither a ref nor a reflog names any more are not searched.
+- The history is read from a clean copy made with git clone --no-local, never from the directory itself: Git obeys the settings a repository carries, and some of them make it run programs. The directory must be the top of the repository and hold all of its own history; a linked worktree, a submodule, a partial clone or a repository that borrows objects from another is not read. The project's own Gitleaks settings (.gitleaks.toml, .gitleaksignore) are not applied, a gitleaks:allow comment beside a secret does not hide it, and each commit is searched as it is, whatever a replacement ref says. Besides every branch and tag, the search covers every stash and the commits that only a reflog still names because they were amended or reset away. With Git 2.36 or later on this machine it also covers what a merge commit itself changed, in a second pass for a merge of more than two branches; with an older Git a warning says that it does not. Commits that neither a ref nor a reflog names any more are not searched.
 - Coverage domains: Cryptography and secrets, Source control and CI/CD.
 
 ### `dependencies`: Vulnerable dependencies
@@ -286,8 +286,7 @@ Reads the lockfiles in a directory and asks the OSV database which packages have
 
 - Requests: none to the target.
 - Sends data to api.osv.dev. The engagement must list that service as approved.
-- Warns when the scanned directory holds its own settings for the tool (`**/osv-scanner.toml`), because they can hide findings.
-- Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned, and links are not followed. A lockfile it cannot read is left out: when the run completes it is named in a warning, and when nothing else was found the run fails instead.
+- Call analysis is switched off: left on, OSV-Scanner runs the Go toolchain on the project it scans and leaves out vulnerabilities in code it believes is never called. Files that .gitignore ignores are not scanned, and links are not followed. A lockfile it cannot read is left out: when the run completes it is named in a warning, and when nothing else was found the run fails instead. The project's own osv-scanner.toml files are not applied, so they cannot hide a package or a vulnerability.
 - Coverage domains: Dependencies and registries.
 
 ### `workflows-lint`: GitHub Actions workflow mistakes
@@ -295,7 +294,7 @@ Reads the lockfiles in a directory and asks the OSV database which packages have
 Checks the workflow files under .github/workflows for errors, including untrusted event text used directly in a script.
 
 - Requests: none to the target.
-- Warns when the scanned directory holds its own settings for the tool (`.github/actionlint.yaml`, `.github/actionlint.yml`), because they can hide findings.
+- The project's own actionlint settings (.github/actionlint.yaml) are not applied, so they cannot hide a finding. A runner label that the project declares there is therefore reported as unknown: mark such a finding as a false positive. The checks that actionlint hands to other programs (shellcheck, pyflakes) are switched off.
 - Coverage domains: Source control and CI/CD.
 
 ### `workflows-audit`: GitHub Actions workflow security
@@ -303,8 +302,7 @@ Checks the workflow files under .github/workflows for errors, including untruste
 Audits a repository's GitHub Actions workflows and action definitions, and its Dependabot and pre-commit settings, for script injection, dangerous triggers, over-broad token permissions and unpinned actions. Works offline.
 
 - Requests: none to the target.
-- Warns when the scanned directory holds its own settings for the tool (`zizmor.yml`, `zizmor.yaml`, `.github/zizmor.yml`, `.github/zizmor.yaml`), because they can hide findings.
-- zizmor is handed the files by name, so one that .gitignore ignores is audited like any other, and a link is never followed. A file it cannot read as what its name says it is, is named in a warning and not audited.
+- zizmor is handed the files by name, so one that .gitignore ignores is audited like any other, and a link is never followed. A file it cannot read as what its name says it is, is named in a warning and not audited. The project's own zizmor settings (zizmor.yml) and its zizmor: ignore comments are not applied, so neither can hide a finding; a stricter rule that the project sets for itself is not applied either.
 - Coverage domains: Source control and CI/CD.
 
 ## What the profiles cover, and what they do not

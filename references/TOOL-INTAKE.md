@@ -86,10 +86,17 @@ local fixture, not from its marketing. Write the answers in the pull request.
    from the project it scans (OSV-Scanner's call analysis does, and is
    switched off here), writes outside its output directory, or needs
    privileges.
-8. **Settings in the scanned project.** Whether a file inside the scanned
-   directory can switch findings off (`.gitleaksignore`, `osv-scanner.toml`,
-   `zizmor.yml`). List those names in the profile's `own_settings` so a run
-   warns when one is present.
+8. **Settings in the scanned project.** Whether anything inside the scanned
+   directory can switch findings off: a settings file (`.gitleaks.toml`,
+   `osv-scanner.toml`, `zizmor.yml`, `.github/actionlint.yaml`), a list of
+   exceptions (`.gitleaksignore`) or a comment beside the finding
+   (`gitleaks:allow`, `zizmor: ignore`). A project that is being assessed
+   does not get to decide what the assessment reports. Find the option that
+   makes the tool disregard each one, require it in the gate, and prove in
+   the detector check that a project which uses it is still reported.
+   `{blank}` is an empty file for a tool that takes its settings file by
+   name. Only where the tool offers no such option, list the file in the
+   profile's `own_settings`, so that a run warns when one is present.
 9. **Output.** A machine-readable report that states what was checked, so
    that "nothing found" can be told apart from "nothing scanned".
 10. **Secrets.** A tool that needs a credential needs a design for how the
@@ -129,8 +136,10 @@ One pull request holds all of it:
 5. **Detector check.** A function in `asec/detectors.py` that runs the real
    profile against fixtures from `asec/lab.py` and proves three things: it
    reports a known problem, it stays quiet on a clean target, and the clean
-   result came from really reaching the target. Without this the gate refuses
-   the tool.
+   result came from really reaching the target. Where step 8 found a way for
+   a project to quiet the tool, it also proves that the way no longer works,
+   beside a control that shows it would have. Without a detector check the
+   gate refuses the tool.
 6. **Catalogue.** `scripts/asec tools doc --write` regenerates TOOLS.md.
 7. **Proof.** Paste the output of these into the pull request:
 

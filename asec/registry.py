@@ -47,7 +47,7 @@ _FILES_ANYWHERE = re.compile(r"^\{files:\*\*/[A-Za-z0-9_.-]+\}\Z")
 # and `history_options` the `git log` options that list every commit in it.
 PLACEHOLDERS = ("target", "base_url", "host", "port", "hostport", "address", "n", "path", "out", "home", "rate",
                 "rate_count", "rate_seconds", "concurrency", "exclude_file", "targets_file",
-                "resolvers_file", "seconds", "repository", "history_options")
+                "resolvers_file", "seconds", "repository", "history_options", "blank")
 PREFIXED = ("bin", "tool", "files")
 # Variables a profile may not set: they would change what runs, or where it sends data.
 FORBIDDEN_ENV = ("PATH", "HOME", "LD_PRELOAD", "LD_LIBRARY_PATH", "PYTHONPATH", "HTTP_PROXY",

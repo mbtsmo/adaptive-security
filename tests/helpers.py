@@ -214,6 +214,10 @@ elif mode == "spew":
         sys.stdout.write("x" * 65536)
 elif mode == "fail":
     sys.exit(7)
+elif mode == "blank":
+    with open(os.path.join(out, "blank.json"), "w") as handle:
+        json.dump({{"path": sys.argv[3], "size": os.path.getsize(sys.argv[3])}}, handle)
+    print("[]")
 '''
 
 

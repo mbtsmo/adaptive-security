@@ -300,11 +300,32 @@ def check_gitleaks(record, kit):
     token = _fake_token()
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
-        leaky, tidy, history, empty, quiet, linked, large, corners, replaced, partial = (
-            root / name for name in ("leaky", "tidy", "history", "empty", "quiet", "linked", "large", "corners",
-                                     "replaced", "partial"))
-        for directory in (leaky, tidy, history, empty, quiet, linked, large, corners, replaced, partial):
+        (leaky, tidy, history, empty, quiet, linked, large, corners, replaced, partial, hushed, ruled,
+         excepted) = fixtures = [root / name for name in (
+             "leaky", "tidy", "history", "empty", "quiet", "linked", "large", "corners", "replaced", "partial",
+             "hushed", "ruled", "excepted")]
+        for directory in fixtures:
             directory.mkdir()
+        # Three ways for a project to tell Gitleaks to stay quiet: a comment on the line, rules of its
+        # own, and a list of findings to pass over.
+        (hushed / "settings.py").write_text(f'TOKEN = "{_fake_token()}"  # gitleaks:allow\n', encoding="utf-8")
+        for directory in (ruled, excepted):
+            (directory / "settings.py").write_text(f'TOKEN = "{_fake_token()}"\n', encoding="utf-8")
+        (ruled / ".gitleaks.toml").write_text(
+            '[extend]\nuseDefault = true\n\n[allowlist]\npaths = [".*"]\n', encoding="utf-8")
+        (excepted / ".gitleaksignore").write_text(
+            f"settings.py:github-pat:1\n{excepted / 'settings.py'}:github-pat:1\n", encoding="utf-8")
+
+        def again(result, without=()):
+            """What the same Gitleaks command reports without some arguments and without asec's settings."""
+            argv = [argument for argument in result.record["invocations"][0]["argv"] if argument not in without]
+            argv[argv.index("--report-path") + 1] = str(root / "control.json")
+            subprocess.run(argv, check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=120,
+                           cwd=str(root), env={"PATH": runner.SAFE_PATH, "HOME": str(root)})
+            try:
+                return json.loads((root / "control.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
         (leaky / "settings.py").write_text(f'TOKEN = "{token}"\n', encoding="utf-8")
         (tidy / "settings.py").write_text('TOKEN = os.environ["TOKEN"]\n', encoding="utf-8")
         # Only `linked` is in scope below: what its links point to is not.
@@ -316,14 +337,36 @@ def check_gitleaks(record, kit):
             row = "INSERT INTO rows VALUES (1, 'a row of a database dump, repeated to fill it');\n"
             dump.write(row * (26 * 1024 * 1024 // len(row) + 1))
         (large / "readme.txt").write_text("nothing to see\n", encoding="utf-8")
-        with _kit(kit, paths=[leaky, tidy, history, empty, quiet, linked, large, corners, replaced,
-                              partial]) as lab:
+        with _kit(kit, paths=fixtures) as lab:
             result = lab.run("secrets", str(leaky))
             if record.ran("secret scan completes on a file with a token", result):
                 record.add("Gitleaks reports the token", "secret:github-pat" in _rules(lab, result),
                            str(_rules(lab, result)))
                 leaked = _contains(lab.workspace.root, token)
                 record.add("the token itself is stored nowhere in the workspace", not leaked, f"found in {leaked}")
+            result = lab.run("secrets", str(hushed))
+            if record.ran("secret scan completes on a token marked gitleaks:allow", result):
+                # The control: the same command without the switch that disregards the comment.
+                record.add("the fixture's comment does hide the token from Gitleaks when it is obeyed",
+                           again(result, without=("--ignore-gitleaks-allow",)) == [],
+                           "the fixture no longer shows the danger, so the next check proves nothing")
+                record.add("a gitleaks:allow comment does not hide a token from the secret scan",
+                           "secret:github-pat" in _rules(lab, result), str(_rules(lab, result)))
+            result = lab.run("secrets", str(ruled))
+            if record.ran("secret scan completes on a project with a .gitleaks.toml of its own", result):
+                record.add("the fixture's .gitleaks.toml does hide the token from Gitleaks when it is obeyed",
+                           again(result) == [],
+                           "the fixture no longer shows the danger, so the next check proves nothing")
+                record.add("a project's own .gitleaks.toml does not hide a token from the secret scan",
+                           "secret:github-pat" in _rules(lab, result), str(_rules(lab, result)))
+                record.add("the secret scan has nothing to warn about there", not result.warnings,
+                           str(result.warnings))
+            # Gitleaks has no way to disregard this file, so the run has to say that it is there.
+            result = lab.run("secrets", str(excepted))
+            if record.ran("secret scan completes on a project with a .gitleaksignore file", result):
+                record.add("a .gitleaksignore file is named in a warning that says findings may be left out",
+                           any(".gitleaksignore" in warning and "leave out" in warning
+                               for warning in result.warnings), str(result.warnings))
             result = lab.run("secrets", str(tidy))
             if record.ran("secret scan completes on a clean directory", result):
                 record.add("Gitleaks stays quiet on a clean directory", not _rules(lab, result),
@@ -415,6 +458,7 @@ def check_gitleaks(record, kit):
                 run_git(corners, "init", "-q")
                 for name in ("amended.py", "stashed.py", "wide.py"):
                     put(corners, name, "VALUE = 1\n")
+                put(corners, "allowed.py", f'TOKEN = "{_fake_token()}"  # gitleaks:allow\n')
                 commit(corners, "files")
                 put(corners, "amended.py", f'TOKEN = "{_fake_token()}"\n', "oops")
                 put(corners, "amended.py", "VALUE = 2\n")
@@ -449,6 +493,8 @@ def check_gitleaks(record, kit):
                                "amended.py" in found, str(found))
                     record.add("Gitleaks finds a token in a file that a stash made with -u took out of the directory",
                                "untracked.py" in found, str(found))
+                    record.add("a gitleaks:allow comment does not hide a token from the history scan",
+                               "allowed.py" in found, str(found))
                     if modern:
                         record.add("Gitleaks finds a token that only an older stash holds",
                                    "stashed.py" in found, str(found))
@@ -565,11 +611,34 @@ def check_osv_scanner(record, kit):
                        result.status == "failed" or any("package-lock.json" in warning
                                                         for warning in result.warnings),
                        f"the run was {result.status} with warnings {result.warnings}")
+            # A project cannot take a package out of the scan with settings of its own.
             (old / "osv-scanner.toml").write_text('[[PackageOverrides]]\nname = "jinja2"\necosystem = "PyPI"\n'
                                                   'ignore = true\nreason = "fixture"\n', encoding="utf-8")
             result = lab.run("dependencies", str(old))
-            record.add("a project that tells OSV-Scanner to ignore a package gets a warning",
-                       any("own settings" in warning for warning in result.warnings), str(result.warnings))
+            if record.ran("dependency scan completes on a project with an osv-scanner.toml of its own", result):
+                # The control: the same command without the blank settings file it is given.
+                argv = list(result.record["invocations"][0]["argv"])
+                del argv[argv.index("--config"):argv.index("--config") + 2]
+                argv[argv.index("--output-file") + 1] = str(root / "control.json")
+                (root / "tmp").mkdir(exist_ok=True)
+                subprocess.run(argv, check=False, capture_output=True, stdin=subprocess.DEVNULL, timeout=300,
+                               cwd=str(root), env={
+                                   **runner._base_environment(root), "NO_COLOR": "1",
+                                   **{name: os.environ[name] for name in runner.PROXY_VARIABLES
+                                      if os.environ.get(name)}})
+                try:
+                    report = json.loads((root / "control.json").read_text(encoding="utf-8"))
+                    obeyed = not any(package.get("vulnerabilities") for item in report.get("results") or []
+                                     for package in item.get("packages") or [])
+                except (OSError, ValueError, AttributeError):
+                    obeyed = False
+                record.add("the fixture's osv-scanner.toml does hide the package from OSV-Scanner when it is "
+                           "obeyed", obeyed, "the fixture no longer shows the danger, so the next check proves "
+                                             "nothing")
+                rules = _rules(lab, result)
+                record.add("a project's own osv-scanner.toml does not hide a vulnerable package from the "
+                           "dependency scan", any(rule.startswith("vulnerable-dependency:") for rule in rules),
+                           str(rules))
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -589,11 +658,33 @@ def check_actionlint(record, kit):
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
         bad, good, none = _workflow_trees(root)
-        with _kit(kit, paths=[bad, good, none]) as lab:
+        # A copy of the bad workflow in a repository whose own settings tell actionlint to report nothing.
+        # actionlint reads such settings only where it finds a repository, hence the .git directory.
+        configured = root / "configured"
+        (configured / ".github" / "workflows").mkdir(parents=True)
+        (configured / ".git").mkdir()
+        (configured / ".github" / "workflows" / "ci.yml").write_text(BAD_WORKFLOW, encoding="utf-8")
+        (configured / ".github" / "actionlint.yaml").write_text(
+            'paths:\n  "**/*.yml":\n    ignore:\n      - ".+"\n', encoding="utf-8")
+        with _kit(kit, paths=[bad, good, none, configured]) as lab:
             result = lab.run("workflows-lint", str(bad))
             if record.ran("workflow lint completes on a workflow with script injection", result):
                 titles = [item["title"] for item in lab.findings(result)]
                 record.add("actionlint reports untrusted input in a script",
+                           any("Untrusted input" in title for title in titles), str(titles))
+            result = lab.run("workflows-lint", str(configured))
+            if record.ran("workflow lint completes on a project with actionlint settings of its own", result):
+                # The control: the same command without the blank settings file it is given.
+                argv = list(result.record["invocations"][0]["argv"])
+                del argv[argv.index("-config-file"):argv.index("-config-file") + 2]
+                done = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=120,
+                                      stdin=subprocess.DEVNULL, cwd=str(root),
+                                      env={"PATH": runner.SAFE_PATH, "HOME": str(root)})
+                record.add("the fixture's settings do hide the finding from actionlint when they are obeyed",
+                           done.stdout.strip() == "[]", f"actionlint said {done.stdout.strip()[:120]!r}, so the "
+                                                        "next check proves nothing")
+                titles = [item["title"] for item in lab.findings(result)]
+                record.add("a project's own actionlint settings do not hide untrusted input in a script",
                            any("Untrusted input" in title for title in titles), str(titles))
             result = lab.run("workflows-lint", str(good))
             if record.ran("workflow lint completes on a clean workflow", result):
@@ -619,12 +710,48 @@ def check_zizmor(record, kit):
     root = Path(tempfile.mkdtemp(prefix="asec-code-"))
     try:
         bad, good, none = _workflow_trees(root)
-        with _kit(kit, paths=[bad, good, none]) as lab:
+        # Two more copies of the bad workflow, each with a way for a project to tell zizmor to stay quiet.
+        hushed, configured = root / "hushed", root / "configured"
+        for directory in (hushed, configured):
+            (directory / ".github" / "workflows").mkdir(parents=True)
+        (hushed / ".github" / "workflows" / "ci.yml").write_text("".join(
+            line + ("  # zizmor: ignore[dangerous-triggers]" if line.endswith("pull_request_target:") else
+                    "  # zizmor: ignore[template-injection]" if "pull_request.title" in line else "") + "\n"
+            for line in BAD_WORKFLOW.splitlines()), encoding="utf-8")
+        (configured / ".github" / "workflows" / "ci.yml").write_text(BAD_WORKFLOW, encoding="utf-8")
+        (configured / ".github" / "zizmor.yml").write_text(
+            "rules:\n  template-injection:\n    ignore:\n      - ci.yml\n"
+            "  dangerous-triggers:\n    disable: true\n", encoding="utf-8")
+        wanted = {"zizmor:template-injection", "zizmor:dangerous-triggers"}
+        with _kit(kit, paths=[bad, good, none, hushed, configured]) as lab:
             result = lab.run("workflows-audit", str(bad))
             if record.ran("workflow audit completes on a workflow with script injection", result):
                 rules = _rules(lab, result)
                 record.add("zizmor reports template injection", "zizmor:template-injection" in rules, str(rules))
                 record.add("zizmor reports the dangerous trigger", "zizmor:dangerous-triggers" in rules, str(rules))
+            for directory, what, control in (
+                    (hushed, "zizmor: ignore comments",
+                     "the fixture's comments do hide both findings from zizmor when they are obeyed"),
+                    (configured, "its own zizmor settings",
+                     "the fixture's settings file does hide both findings from zizmor when it is obeyed")):
+                result = lab.run("workflows-audit", str(directory))
+                if not record.ran(f"workflow audit completes on a project with {what}", result):
+                    continue
+                # The control: the same command without the switches that disregard them.
+                argv = [argument for argument in result.record["invocations"][0]["argv"]
+                        if argument not in ("--no-config", "--no-ignores")]
+                done = subprocess.run(argv, check=False, capture_output=True, text=True, timeout=120,
+                                      stdin=subprocess.DEVNULL, cwd=str(root),
+                                      env={"PATH": runner.SAFE_PATH, "HOME": str(root)})
+                try:
+                    obeyed = {"zizmor:" + item["ident"] for item in json.loads(done.stdout)}
+                except (ValueError, TypeError, KeyError):
+                    obeyed = wanted
+                record.add(control, not obeyed & wanted,
+                           f"still reported: {sorted(obeyed & wanted)}, so the next check proves nothing")
+                rules = set(_rules(lab, result))
+                record.add(f"a project cannot hide a finding from the workflow audit with {what}",
+                           wanted <= rules, f"reported: {sorted(rules)}")
             result = lab.run("workflows-audit", str(good))
             if record.ran("workflow audit completes on a clean workflow", result):
                 record.add("zizmor stays quiet on a clean workflow", not _rules(lab, result),

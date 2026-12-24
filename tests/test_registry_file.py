@@ -108,6 +108,9 @@ class Gate(unittest.TestCase):
                 ("tls-full", "--phone-out"), ("tls-full", "--proxy=198.51.100.1:8080"), ("tls-full", "--file"),
                 ("dependencies", "--call-analysis=go"), ("dependencies", "fix"),
                 ("secrets", "--follow-symlinks"), ("secrets-history", "--follow-symlinks"),
+                ("secrets", "--config={path}/.gitleaks.toml"), ("secrets", "-c"),
+                ("secrets", "--baseline-path={path}/known.json"), ("secrets", "-b"),
+                ("secrets", "--gitleaks-ignore-path={path}"), ("secrets-history", "-i"),
                 ("workflows-audit", "--fix"), ("workflows-audit", "--fix=all"),
                 ("workflows-audit", "--gh-token"), ("workflows-audit", "--gh-hostname=github.example.com")):
             with self.subTest(profile=profile_id, argument=argument):
@@ -122,12 +125,36 @@ class Gate(unittest.TestCase):
                 ("web-exposure", "-fhr"), ("web-exposure", "-or"), ("web-exposure", "-rl"),
                 ("web-known-exploited", "-r"), ("tls-certificate", "--ip"), ("secrets", "--redact"),
                 ("secrets-history", "--redact"), ("dependencies", "--no-resolve"),
-                ("dependencies", "--no-call-analysis=all")):
+                ("dependencies", "--no-call-analysis=all"),
+                # Nothing in a scanned project may tell the scanner to stay quiet.
+                ("secrets", "--ignore-gitleaks-allow"), ("secrets-history", "--ignore-gitleaks-allow"),
+                ("workflows-audit", "--no-config"), ("workflows-audit", "--no-ignores"),
+                ("dependencies", "--config"), ("workflows-lint", "-config-file"),
+                # actionlint would otherwise run whatever shellcheck and pyflakes it finds on this machine.
+                ("workflows-lint", "-shellcheck="), ("workflows-lint", "-pyflakes=")):
             with self.subTest(profile=profile_id, argument=argument):
                 def drop(raw, p=profile_id, a=argument):
                     argv = profile_of(raw, p)["argv"]
                     argv.remove(a)
                 self.assertRefused(drop, "is required")
+
+    def test_a_scanner_may_not_be_given_settings_from_the_project_it_scans(self):
+        def from_the_project(raw):
+            argv = profile_of(raw, "dependencies")["argv"]
+            argv[argv.index("{blank}")] = "{path}/osv-scanner.toml"
+        self.assertRefused(from_the_project, "'--config {blank}' is required")
+
+        def lint_from_the_project(raw):
+            argv = profile_of(raw, "workflows-lint")["argv"]
+            argv[argv.index("{blank}")] = "{path}/.github/actionlint.yaml"
+        self.assertRefused(lint_from_the_project, "'-config-file {blank}' is required")
+        for profile_id in ("secrets", "secrets-history"):
+            with self.subTest(profile=profile_id):
+                self.assertRefused(lambda raw, p=profile_id: profile_of(raw, p).pop("env"),
+                                   "env must set GITLEAKS_CONFIG_TOML")
+                self.assertRefused(
+                    lambda raw, p=profile_id: profile_of(raw, p)["env"].update(GITLEAKS_CONFIG_TOML="[allowlist]"),
+                    "env must set GITLEAKS_CONFIG_TOML")
 
     def test_a_rate_that_is_not_the_approved_one_is_refused(self):
         def fixed(raw):

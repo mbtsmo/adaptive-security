@@ -670,7 +670,7 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
         "rate": f"{decision.rate:g}" if decision.rate else "", "rate_count": count, "rate_seconds": seconds,
         "concurrency": decision.concurrency or 1, "seconds": decision.time_limit,
         "exclude_file": str(exclude_file), "targets_file": str(targets_file),
-        "resolvers_file": str(resolvers_file),
+        "resolvers_file": str(resolvers_file), "blank": str(home / "blank"),
     }
     if copied is not None:
         base["repository"] = str(copied)
@@ -684,6 +684,9 @@ def _run_argv(profile, tools, prefix, decision, target, out, home, stop_reason, 
             raise RunError("the scheme option must be http or https")
         base["base_url"] = f"{scheme}://{named}" + ("" if target.port is None else f":{target.port}")
 
+    if _uses(profile, "blank"):
+        # An empty file, for a tool that would otherwise take its settings from the project it scans.
+        (home / "blank").write_bytes(b"")
     if _uses(profile, "exclude_file"):
         exclude_file.write_text("".join(f"{item}\n" for item in decision.exclude), encoding="utf-8")
     if _uses(profile, "targets_file"):
