@@ -21,6 +21,9 @@ skill into another assistant and references/OPERATIONS.md when establishing or
 changing the programme. Use references/RECORDS.md for configuration and evidence.
 Read references/RUNNER-ASSURANCE.md when setting up a runner, recovering an
 interrupted run or reviewing the reliability of the security programme itself.
+references/HELPERS.md describes the helper scripts for checking agent
+configuration, keeping a component inventory, expiring accepted risks and
+recording fix checks; use them where a shell is available.
 
 Discover the repository's instructions, approved live release, deployed stack,
 lockfiles, CI configuration, existing findings, runbooks and automation before
@@ -76,7 +79,8 @@ affected coverage when code, configuration, identity or deployed artifacts chang
    continue unaffected checks. Refresh the backup for later changes as needed.
 6. Make the smallest effective reversible fix within authorization. Verify the
    exploit path is closed, normal behaviour still works and required release
-   gates pass. No patch available: prepare a scoped mitigation and verify it.
+   gates pass, with a recorded check that failed before the fix and passed
+   after it. No patch available: prepare a scoped mitigation and verify it.
    Keep approved live and local releases distinct; never reintroduce rolled-back
    features incidentally. Respect release approval boundaries already agreed.
    Recheck credentials and backup scope before external mutations.

@@ -1,0 +1,167 @@
+name: Weekly pin updates
+
+# Checks every tool and source pinned in references/pins.json for a newer
+# release (scripts/update_pins.py). Safe updates are applied, tested with the
+# unit tests and the scanner self-test, and proposed for a person to merge.
+# Updates that need a person's review are listed in an issue. See "Updating
+# pins" in references/DYNAMIC-TESTING.md.
+
+on:
+  schedule:
+    - cron: "17 8 * * 1" # Mondays, 08:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: pin-updates
+  cancel-in-progress: false
+
+env:
+  BRANCH: pin-updates/weekly
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Test scripts
+        run: python3 -m unittest discover -s scripts
+
+      - name: Check pins
+        id: check
+        run: |
+          set +e
+          python3 scripts/update_pins.py --apply --summary "$RUNNER_TEMP/summary.md" --outputs "$GITHUB_OUTPUT"
+          rc=$?
+          set -e
+          case "$rc" in
+            0|2) ;;
+            *) exit "$rc" ;;
+          esac
+
+      - name: Test the update
+        if: steps.check.outputs.applied == 'true'
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts
+          python3 scripts/upstream_sync.py verify
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bsdextrautils dnsutils
+          export PREFIX="$RUNNER_TEMP/tools"
+          scripts/install_dynamic_tools.sh
+          scripts/check_dynamic_detectors.sh
+
+      - name: Propose update
+        if: steps.check.outputs.applied == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -q -a -m "Update pinned tools"
+          key=$(git rev-parse HEAD:references/pins.json)
+          {
+            echo "The weekly check found newer releases of pinned tools."
+            echo
+            cat "$RUNNER_TEMP/summary.md"
+            echo
+            echo "## Tested"
+            echo
+            echo "The unit tests and the scanner self-test (\`scripts/check_dynamic_detectors.sh\`) passed"
+            echo "with these versions in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
+            echo "A pull request opened by a workflow does not normally start this repository's other"
+            echo "checks, so that run is the test record. Closing without merging declines these versions."
+            echo
+            echo "Pins fingerprint: \`$key\`"
+          } > "$RUNNER_TEMP/body.md"
+
+          # Never overwrite an open PR: it may already carry review edits.
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$pr" ]; then
+            existing=$(gh pr view "$pr" --json body,comments --jq '.body, .comments[].body')
+            if grep -qF "$key" <<< "$existing"; then
+              echo "Open PR #$pr already proposes these versions."
+            else
+              gh pr comment "$pr" --body-file "$RUNNER_TEMP/body.md"
+              echo "Commented on open PR #$pr with newer versions; branch left unchanged."
+            fi
+            exit 0
+          fi
+
+          if git fetch -q origin "$BRANCH" 2>/dev/null \
+              && [ "$(git rev-parse FETCH_HEAD:references/pins.json)" = "$key" ]; then
+            echo "These versions are already on $BRANCH (declined, or awaiting review via issue)."
+            exit 0
+          fi
+
+          git push -q --force origin "$BRANCH"
+          if ! gh pr create --base "$BASE" --head "$BRANCH" \
+              --title "Update pinned tools" --body-file "$RUNNER_TEMP/body.md"; then
+            {
+              echo "A pull request could not be opened. Enable **Settings → Actions → General →"
+              echo "Workflow permissions → Allow GitHub Actions to create and approve pull requests**,"
+              echo "or review the branch directly:"
+              echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$BASE...$BRANCH"
+              echo
+              cat "$RUNNER_TEMP/body.md"
+            } > "$RUNNER_TEMP/issue.md"
+            gh issue create --title "Pinned tools have updates: review $BRANCH" \
+              --body-file "$RUNNER_TEMP/issue.md"
+          fi
+
+      - name: List pins that need review
+        if: steps.check.outputs.review == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_KEY: ${{ steps.check.outputs.review_key }}
+        run: |
+          set -euo pipefail
+          title="Pinned sources need review"
+          {
+            sed -n '/^### Needs a person to review/,/^$/p' "$RUNNER_TEMP/summary.md"
+            echo
+            echo "Review key: \`$REVIEW_KEY\`"
+          } > "$RUNNER_TEMP/review.md"
+          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -z "$n" ]; then
+            gh issue create --title "$title" --body-file "$RUNNER_TEMP/review.md"
+          elif gh issue view "$n" --json body,comments --jq '.body, .comments[].body' | grep -qF "$REVIEW_KEY"; then
+            echo "Issue #$n already lists these versions."
+          else
+            gh issue comment "$n" --body-file "$RUNNER_TEMP/review.md"
+          fi
+
+      - name: Close recovered failure issue
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Weekly pin update is failing"
+          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID passed."
+            gh issue close "$n" --reason completed
+          fi
+
+      - name: Report failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Weekly pin update is failing"
+          body="Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID failed, so no update was proposed. A lookup failed, or the tests or the scanner self-test did not pass with the newer versions. Until a run passes, treat the pinned tools as possibly out of date."
+          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

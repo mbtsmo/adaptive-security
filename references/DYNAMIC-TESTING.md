@@ -136,12 +136,27 @@ before rating it; a template match alone is a lead.
 
 ## Updating pins
 
-At the monthly method review, compare the pins with the latest releases. New
-Nuclei templates add checks for newly disclosed flaws, so prefer updating the
-template tag at least monthly, and sooner when a relevant KEV entry appears.
-Update the install script, this file and the workflow template in one reviewed
-change, then run the detector check. A pin update is a programme change: back
-it up, review the diff and record it.
+Every pin is listed in references/pins.json. In this repository
+.github/workflows/pin-updates.yml runs scripts/update_pins.py each Monday:
+
+- A newer release in the same major version is applied to the install script,
+  this file, the workflow template and pins.json, then tested with the unit
+  tests and the detector check. If they pass, one pull request proposes it (or
+  an issue, where Actions may not open pull requests). A person merges it.
+- A new major version, a pin marked manual (PentAGI and Anthropic's reference
+  harness) and a release tag that now points at a different commit are never
+  applied by the job. They are listed in a "Pinned sources need review" issue;
+  after review, `python3 scripts/update_pins.py --apply --accept <name>`
+  applies one. A moved tag is a warning sign: find out why before accepting.
+- A failed lookup or failed test opens "Weekly pin update is failing" and
+  proposes nothing. Until a run passes, treat the pins as possibly out of date.
+
+The job cannot exercise ZAP or PentAGI, which run elsewhere; check those after
+their pins change. New Nuclei templates add checks for newly disclosed flaws,
+so merge template updates promptly, and run the script by hand when a relevant
+KEV entry appears between Mondays. At the monthly method review, confirm the
+job's latest run passed; without the job, run `python3 scripts/update_pins.py`
+by hand. A pin update is a programme change: review the diff and record it.
 
 ## Acceptance cases
 
