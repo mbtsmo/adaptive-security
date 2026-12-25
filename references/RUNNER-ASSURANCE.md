@@ -68,7 +68,9 @@ document is a programme improvement, not an executed penetration test. Do not
 reset a blocked deeper assessment's completion date after updating its plan.
 
 Changes to rules, suppressions, severity or exclusions need a recorded rationale,
-owner and review/expiry date. Preserve regression fixtures for earlier defects.
+owner and review/expiry date; an accepted finding goes in the accepted-risks
+file with an expiry of at most 90 days (HELPERS.md). Preserve regression
+fixtures for earlier defects.
 Treat external rules, templates, plugins and MCP servers as software supply-chain
 inputs: review their permissions and provenance, use constrained credentials,
 pin reviewed versions where practical and revalidate updates in isolation.
