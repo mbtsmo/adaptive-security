@@ -13,8 +13,8 @@
     "nuclei-templates": {
       "kind": "git-tag",
       "repo": "projectdiscovery/nuclei-templates",
-      "tag": "v10.5.3",
-      "commit": "06e2a782a9a17331248f1d5b970e155b825213df",
+      "tag": "v10.5.4",
+      "commit": "e7a2f7f0267cc447568b0463bf398a85685e6793",
       "anchors": [
         "NUCLEI_TEMPLATES_TAG="
       ]

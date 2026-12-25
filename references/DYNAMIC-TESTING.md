@@ -26,7 +26,7 @@ Code plugins) are optional additions; record which tool produced each result.
 | Tool | Pin | Licence | Runs in |
 | --- | --- | --- | --- |
 | Nuclei engine | v3.11.1 (Go module `github.com/projectdiscovery/nuclei/v3`) | MIT | Claude session |
-| Nuclei templates | v10.5.3, commit `06e2a782a9a17331248f1d5b970e155b825213df` | MIT | Claude session |
+| Nuclei templates | v10.5.4, commit `e7a2f7f0267cc447568b0463bf398a85685e6793` | MIT | Claude session |
 | testssl.sh | v3.2.5, commit `4f17be931a9d60f3f987975aea8221f1a8eaf7aa` | GPL-2.0 | Claude session |
 | ZAP baseline action | `zaproxy/action-baseline` v0.15.0, commit `de8ad967d3548d44ef623df22cf95c3b0baf8b25` | Apache-2.0 | GitHub Actions |
 | ZAP full-scan action | `zaproxy/action-full-scan` v0.13.0, commit `3c58388149901b9a03b7718852c5ba889646c27c` | Apache-2.0 | GitHub Actions |
