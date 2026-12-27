@@ -2,8 +2,9 @@
 
 The skill is ordinary UTF-8 Markdown with a small YAML header, plus a vendored
 copy of Anthropic's MIT-licensed /security-review command. It has no secret
-values or package installation. The optional scripts/ and .github/ files keep
-that copy current in this repository; following the skill does not require them.
+values or package installation. The scripts in scripts/ are optional helpers
+(HELPERS.md, Python 3.9 or newer) and the .github/ workflows keep this
+repository current; a host without a shell follows the same rules by hand.
 
 For a host that supports SKILL.md folders, install the entire adaptive-security
 folder in that host's documented skill location. Host formats differ: confirm

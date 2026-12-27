@@ -80,6 +80,24 @@ Live sites get only safe, rate-limited profiles; attack modes run against a
 local build or staging. `scripts/check_dynamic_detectors.sh` proves the
 scanners still detect known problems before a clean result is trusted.
 
+## Helper scripts
+
+[HELPERS.md](references/HELPERS.md) describes four small Python scripts with
+no dependencies: `check_agent_config.py` checks the files AI agents obey
+(hidden text, credentials, permission bypasses, hooks, unpinned MCP servers),
+`sbom.py` writes and searches a CycloneDX inventory of a site's packages,
+`check_accepted_risks.py` enforces that every accepted risk has a reason, an
+approver and an expiry within 90 days, and `verify_fix.py` records whether a
+fix's test really ran and passed.
+
+## Keeping the pinned tools current
+
+[pin-updates.yml](.github/workflows/pin-updates.yml) checks every pinned
+scanner and source each Monday. Safe updates are applied, tested with the
+scanner self-test and proposed as one pull request; anything that needs a
+person's review is listed in an issue. Nothing is merged automatically. See
+*Updating pins* in DYNAMIC-TESTING.md.
+
 ## Keeping up with Anthropic's /security-review
 
 Anthropic can change `/security-review` in its public repository or in the copy
