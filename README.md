@@ -180,11 +180,17 @@ fix's test really ran and passed.
 
 ## Keeping the pinned tools current
 
-[pin-updates.yml](.github/workflows/pin-updates.yml) checks every pinned
-scanner and source each Monday. Safe updates are applied, tested with the
-scanner self-test and proposed as one pull request; anything that needs a
-person's review is listed in an issue. Nothing is merged automatically. See
-*Updating pins* in DYNAMIC-TESTING.md.
+[pin-updates.yml](.github/workflows/pin-updates.yml) asks the upstream of
+every pin in [pins.json](references/pins.json) for a newer release each
+Monday. A newer release of the same major version is applied on a clean
+runner, which installs the tools at the updated pins and runs their detector
+checks; if they pass, the update is proposed as one pull request. Anything
+that needs a person's review (a new major version, a release tag that moved, a
+pin marked manual) is listed in an issue. Nothing is merged automatically, and
+the job that can open the pull request runs none of the new releases.
+[tool-watch.yml](.github/workflows/tool-watch.yml) reports newer releases of
+the tools that update cannot move, in an issue, and changes nothing. See
+*Updating pins* in DYNAMIC-TESTING.md, which also says what neither notices.
 
 ## Keeping up with Anthropic's /security-review
 

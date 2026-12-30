@@ -37,7 +37,9 @@ Run `scripts/asec tools check` after installing or moving a tool, on each
 machine or session that scans, and at the 30-day review. A clean result from
 a tool whose check has not passed there is not a pass (RUNNER-ASSURANCE.md).
 `scripts/asec tools outdated` at the same review says which pins have newer
-releases; moving one follows TOOL-INTAKE.md.
+releases; moving one follows TOOL-INTAKE.md. Merge or decline the weekly
+pin-update pull request and answer its review issue at the 7-day review
+("Updating pins" in DYNAMIC-TESTING.md).
 
 ## Bounds, sources, backups and response targets
 

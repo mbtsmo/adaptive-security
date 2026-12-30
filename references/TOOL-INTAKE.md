@@ -152,7 +152,14 @@ One pull request holds all of it:
    beside a control that shows it would have. Without a detector check the
    gate refuses the tool.
 6. **Catalogue.** `scripts/asec tools doc --write` regenerates TOOLS.md.
-7. **Proof.** Paste the output of these into the pull request:
+7. **Updates.** A tool pinned to a Go module, a Git tag, an action release or
+   a container digest gets an entry in `references/pins.json` that names it
+   and its upstream and repeats none of the pin, for example
+   `"gitleaks": {"kind": "go-module", "module": "github.com/zricethezav/gitleaks/v8", "tools": ["gitleaks"]}`.
+   The weekly update then tests and proposes its new releases (section 4). A
+   test fails until the entry is there. A tool installed with pip needs
+   nothing here: the release watch reports it.
+8. **Proof.** Paste the output of these into the pull request:
 
        python3 -m unittest discover -s tests -t .
        scripts/asec tools install <tool>
@@ -164,25 +171,44 @@ commands, and confirms the detector check fails when the tool is made blind
 
 ## 4. Keep current
 
-    scripts/asec tools outdated
+Two workflows look for newer releases every week. Between them they cover
+every adopted tool that has a pin, and a test fails when a tool is covered by
+neither.
 
-asks each upstream for its newest release and changes nothing. The
-`Tool release watch` workflow runs the same check every week and opens one
-issue for each new set of releases; closing the issue declines them. Only
-plain version numbers are accepted from an upstream, and nothing fetched is
-run.
+- **`Weekly pin updates`** looks after the tools named in
+  `references/pins.json`: those pinned to a Go module, a Git tag, an action
+  release or a container digest. A newer release of the same major version is
+  applied, tested on a clean runner with the real tools and proposed as a pull
+  request; anything else is listed in an issue for review. "Updating pins" in
+  DYNAMIC-TESTING.md describes it and says what it does not notice.
+- **`Tool release watch`** reports the rest, the tools installed with pip, in
+  one issue for each new set of releases. It changes no file; closing the
+  issue declines them.
 
-To move a pin:
+Only plain version numbers, commit IDs and digests are accepted from an
+upstream. A new release is run only in a job that cannot write to the
+repository.
+
+    scripts/asec tools outdated          # every adopted tool; changes nothing
+    python3 scripts/update_pins.py       # the pins in references/pins.json; changes nothing
+
+Whoever prepares the change, a person does this before a pin moves:
 
 1. Read the release notes and the changes between the two pins. For rule and
    template collections, read what was added: new checks can change what a
    profile sends.
 2. Confirm the licence file is unchanged.
-3. Change the pin in the registry (and the `h1:` hash, commit, digest or
-   requirement hashes with it), and the `reviewed` date.
-4. Reinstall, run the tool's detector check, and re-measure the request
+3. Set the `reviewed` and `licence.checked` dates in the registry. The weekly
+   update does not touch them.
+
+To move a pin by hand, also:
+
+4. Change the pin in the registry (and the `h1:` hash, commit, digest or
+   requirement hashes with it). `python3 scripts/update_pins.py --apply` does
+   this for the pins it knows.
+5. Reinstall, run the tool's detector check, and re-measure the request
    numbers if the profile's behaviour could have changed.
-5. Regenerate TOOLS.md and open the pull request with the outputs.
+6. Regenerate TOOLS.md and open the pull request with the outputs.
 
 Review every adopted tool at the monthly method review even when no release
 is pending: is it still maintained, is the pin still free of known

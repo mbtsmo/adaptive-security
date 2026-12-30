@@ -188,14 +188,74 @@ match alone is a lead. `scripts/asec findings set` records the decision.
 
 ## Updating pins
 
-`scripts/asec tools outdated` asks each upstream whether a newer release
-exists and changes nothing; a weekly workflow does the same and opens one
-issue for each new set of releases. New Nuclei templates add checks for newly
-disclosed flaws, so prefer moving the template pin at least monthly, and
-sooner when a relevant known-exploited entry appears. Move a pin by the steps
-in TOOL-INTAKE.md: one reviewed change to the registry, then a passing
-detector check. A pin update is a programme change: back it up, review the
-diff and record it.
+Each pin is written down once. A tool's pin is in `tools/registry.json`, and
+TOOLS.md is generated from it. `references/pins.json` lists what the weekly
+update looks after: those tools by name, and the pins that are not tools (the
+GitHub Actions the workflows use, and the commit of Anthropic's reference
+harness that SECURITY-REVIEW.md links to).
+
+Every Monday the `Weekly pin updates` workflow asks each upstream for a newer
+release (`scripts/update_pins.py`):
+
+- **A newer release of the same major version** is applied on a clean runner,
+  which then runs the unit tests, installs every adopted tool at the updated
+  pins and runs the detector checks. If all of that passes, the update is
+  proposed as one pull request from the branch `pin-updates/weekly`. Nothing
+  is merged automatically. GitHub holds this repository's own checks on a pull
+  request that a workflow opened until someone with write access selects
+  **Approve workflows to run**.
+- **A new major version, a release tag that now points at another commit, and
+  any pin marked `"update": "manual"`** are not applied. They are listed in
+  the issue `Pinned sources need review`, each with the command that accepts
+  it after review.
+- **A failure** (an upstream that cannot be reached, a failing test or
+  detector check) opens the issue `Weekly pin update is failing`, which closes
+  itself when a later run passes.
+
+Closing the pull request without merging declines those releases: keep the
+branch, and they are not proposed again until something newer appears.
+
+The job that asks the upstreams and the job that runs the new releases have a
+read-only token. The job that can push the branch and open the pull request
+asks no upstream and runs no tool: it applies the written plan of new
+versions, commits and digests with `update_pins.py --apply --plan`, which
+refuses a value of the wrong shape, a release that is not newer and anything
+that needs a person's review.
+
+Before merging the pull request, do what the workflow cannot: read what
+changed in each release and check that its licence file is the same. For the
+Nuclei templates, read what was added, because new templates change what a
+profile sends. The detector check fails when `web-exposure` or
+`web-known-exploited` sends more requests to the clean fixture than the
+profile states in the registry; measure again and correct the estimate and
+the description rather than raising a number to make it pass. The update
+leaves the `reviewed` and `licence.checked` dates alone: they record a
+person's review, so set them in the same pull request once it is done.
+
+By hand:
+
+    python3 scripts/update_pins.py                          # report; changes nothing
+    python3 scripts/update_pins.py --apply                  # apply what is safe to take
+    python3 scripts/update_pins.py --apply --accept NAME    # after reviewing a listed pin
+    scripts/asec tools install && scripts/asec tools check  # then prove the tools
+
+New Nuclei templates add checks for newly disclosed flaws, so merge the
+template update at least monthly, and sooner when a relevant known-exploited
+entry appears. A pin update is a programme change: back it up, review the diff
+and record it.
+
+What this does not notice:
+
+- **A new major version of a Go tool.** Go publishes it under another module
+  path, and neither weekly job looks there. Check the tool's releases page at
+  the monthly method review.
+- **A pinned release that was deleted upstream.** The update only looks for
+  something newer.
+- **The tools installed with pip**, whose packages are pinned in
+  `tools/requirements/`, and the linter that CI uses. The
+  `Tool release watch` workflow reports newer releases of those tools in an
+  issue and changes nothing; move them by the steps in TOOL-INTAKE.md.
+  Nothing watches the linter's pin in `.github/requirements-lint.txt`.
 
 ## Acceptance cases
 

@@ -184,7 +184,7 @@ here:
 | `tools install [TOOL ...] [--system-packages]` | Installs adopted tools at their pins. |
 | `tools verify [TOOL ...]` | Checks that installed tools are still the pinned ones. |
 | `tools check [TOOL ...] [--quick]` | Proves each tool finds a known problem and passes a clean target. |
-| `tools outdated [--json]` | Asks upstream whether newer releases exist. Changes nothing. |
+| `tools outdated [TOOL ...] [--except TOOL ...] [--json]` | Asks upstream whether newer releases exist, for every adopted tool, the ones named, or all but the ones excepted. Changes nothing. |
 | `tools doc [--write]` | Prints or writes TOOLS.md from the registry. |
 | `gui [--port N] [--open]` | Serves the local dashboard. |
 
