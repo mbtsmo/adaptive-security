@@ -1,0 +1,35 @@
+name: Scanner self-test
+
+# Installs the pinned scanners on a clean runner and proves they still detect
+# known problems. Runs when a pull request changes a pin or either script.
+
+on:
+  pull_request:
+    paths:
+      - references/pins.json
+      - scripts/install_dynamic_tools.sh
+      - scripts/check_dynamic_detectors.sh
+      - .github/workflows/scanner-selftest.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned scanners
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bsdextrautils dnsutils
+          PREFIX="$RUNNER_TEMP/tools" scripts/install_dynamic_tools.sh
+
+      - name: Prove the scanners detect known problems
+        run: PREFIX="$RUNNER_TEMP/tools" scripts/check_dynamic_detectors.sh

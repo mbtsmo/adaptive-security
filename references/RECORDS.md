@@ -23,6 +23,8 @@ embed credentials or site-specific infrastructure IDs into the reusable skill.
 - Each machine or session that scans: date and result of its last
   `asec tools check` (passed, failed, blocked for each tool):
 - Outside services approved to receive data, and what each receives:
+- Accepted-risks file path and who may approve an acceptance:
+- Component inventory path and the lockfiles it does not cover:
 
 ## Run record
 
@@ -49,8 +51,14 @@ embed credentials or site-specific infrastructure IDs into the reusable skill.
   is kept and any stop condition met.
 - Threats: identifiers, package/version or component, exposure by environment,
   confidence/severity, first seen, deadline, verification and remaining work.
+- Agent configuration check: files checked, findings and who approved each
+  intended hook or broad permission (HELPERS.md).
+- Component inventory: path, lockfile hash, and whether it was regenerated.
+- Accepted risks: active entries with expiry, and any that expired this run.
 - Backup BEFORE changes: location, scope, hashes, restore evidence and exclusions.
 - Changes: explicit paths/resources, why, regression before/after and gate results.
+- Fix checks: for each fix, the before and after records (status, command, exit
+  code, commit); a fix without both is recorded as not verified, with the reason.
 - Local/staged/deployed identities; rollback if any and post-action verification.
 - Catalogue improvement actually completed, unchanged tests, gaps and next priority.
 - Source/feed failures, skipped checks, independent work completed and blockers.
@@ -89,10 +97,15 @@ the test was removed (ENGAGEMENTS.md, "Ending an engagement").
 ## Completion contract
 
 Maintain separate truth for discovered, reproduced, fixed locally, verified,
-staged, deployed and closed. A finding is closed only after verification in the
-relevant authorized target; a deployment blocker leaves the live finding open.
-`asec` holds the same line: a tool's report is a `lead` until a person
-confirms it, `fixed` is the owner's word, and `verified` is refused until a
-completed run of the same profile against the same target no longer reports
-the finding. A dismissal (`false-positive`, `accepted`) needs a written reason.
+fixed pending merge, staged, deployed and closed. Verified means a recorded
+check failed before the fix and passed after it (HELPERS.md); a fix on an
+unmerged branch is pending, not fixed. A finding is closed only after
+verification in the relevant authorized target; a deployment blocker leaves the
+live finding open. An accepted risk is not closed: it is open with an expiry.
+`asec` holds the same line for what its tools report: a report is a `lead`
+until a person confirms it, `fixed` is the owner's word, and `verified` is
+refused until a completed run of the same profile against the same target no
+longer reports the finding. A dismissal (`false-positive`, `accepted`) needs a
+written reason; an acceptance also needs its entry, approver and expiry in the
+accepted-risks file (HELPERS.md).
 Keep raw sensitive evidence and backups outside Git with protected access.

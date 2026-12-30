@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "pins": {
+    "nuclei": {
+      "kind": "go-module",
+      "module": "github.com/projectdiscovery/nuclei/v3",
+      "version": "v3.11.1",
+      "anchors": [
+        "NUCLEI_VERSION=",
+        "Nuclei engine"
+      ]
+    },
+    "nuclei-templates": {
+      "kind": "git-tag",
+      "repo": "projectdiscovery/nuclei-templates",
+      "tag": "v10.5.4",
+      "commit": "e7a2f7f0267cc447568b0463bf398a85685e6793",
+      "anchors": [
+        "NUCLEI_TEMPLATES_TAG="
+      ]
+    },
+    "testssl.sh": {
+      "kind": "git-tag",
+      "repo": "testssl/testssl.sh",
+      "tag": "v3.2.5",
+      "commit": "4f17be931a9d60f3f987975aea8221f1a8eaf7aa",
+      "anchors": [
+        "TESTSSL_TAG="
+      ]
+    },
+    "zap-action-baseline": {
+      "kind": "git-tag",
+      "repo": "zaproxy/action-baseline",
+      "tag": "v0.15.0",
+      "commit": "de8ad967d3548d44ef623df22cf95c3b0baf8b25",
+      "note": "Runs in each site's own repository; this job's self-test does not exercise it."
+    },
+    "zap-action-full-scan": {
+      "kind": "git-tag",
+      "repo": "zaproxy/action-full-scan",
+      "tag": "v0.13.0",
+      "commit": "3c58388149901b9a03b7718852c5ba889646c27c",
+      "note": "Runs in each site's own repository; this job's self-test does not exercise it."
+    },
+    "zap-image": {
+      "kind": "container",
+      "registry": "ghcr.io",
+      "image": "zaproxy/zaproxy",
+      "tag": "stable",
+      "digest": "sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c",
+      "note": "Runs in each site's own repository; this job's self-test does not exercise it."
+    },
+    "actions-checkout": {
+      "kind": "git-tag",
+      "repo": "actions/checkout",
+      "tag": "v7.0.1",
+      "commit": "3d3c42e5aac5ba805825da76410c181273ba90b1"
+    },
+    "pentagi": {
+      "kind": "git-tag",
+      "repo": "vxcontrol/pentagi",
+      "tag": "v2.3.0",
+      "commit": "bfe9bf15a5748c71d265cad6c1ef8eab293ce98b",
+      "anchors": [
+        "pentagi@"
+      ],
+      "update": "manual",
+      "note": "Runs real exploits on the owner's VM and is not tested by this job. Re-read its EULA.md and release notes before accepting."
+    },
+    "anthropic-defending-code-harness": {
+      "kind": "git-head",
+      "repo": "anthropics/defending-code-reference-harness",
+      "commit": "d3bea6b5793b5f3d59a75ebe69a58efa88383145",
+      "update": "manual",
+      "note": "SECURITY-REVIEW.md adapts its triage, threat-model and patch skills by hand. Read what changed, adapt the guide, then accept."
+    }
+  }
+}

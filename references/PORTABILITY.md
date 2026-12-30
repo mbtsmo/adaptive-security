@@ -2,9 +2,11 @@
 
 The skill is ordinary UTF-8 Markdown with a small YAML header, plus a vendored
 copy of Anthropic's MIT-licensed /security-review command. It has no secret
-values, and following it installs nothing. `scripts/upstream_sync.py` and the
-.github/ files keep that copy current in this repository; following the skill
-does not require them.
+values, and following it installs nothing. Everything in scripts/ and .github/
+is optional. `scripts/upstream_sync.py` and the workflows keep that copy and
+this repository's pins current. The helper scripts (HELPERS.md) turn four of
+the programme's rules into recorded results; they need Python 3.9 or newer and
+a shell, and a host without a shell applies the same rules by hand.
 
 The `asec` toolkit (TOOLKIT.md) is the part that runs programs. It is
 optional: the skill can be followed without it, and it can be used without an
