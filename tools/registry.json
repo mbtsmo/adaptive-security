@@ -42,19 +42,19 @@
       "name": "Nuclei templates",
       "purpose": "The checks Nuclei runs. Pinned to one commit so a scan means the same thing each time.",
       "homepage": "https://github.com/projectdiscovery/nuclei-templates",
-      "licence": {"spdx": "MIT", "evidence": "LICENSE.md at the pinned commit", "checked": "2026-12-24"},
+      "licence": {"spdx": "MIT", "evidence": "LICENSE.md at the pinned commit", "checked": "2026-12-30"},
       "status": "adopted",
       "runs_in": "session",
       "install": {
         "method": "git",
         "url": "https://github.com/projectdiscovery/nuclei-templates",
-        "tag": "v10.5.3",
-        "commit": "06e2a782a9a17331248f1d5b970e155b825213df",
+        "tag": "v10.5.4",
+        "commit": "e7a2f7f0267cc447568b0463bf398a85685e6793",
         "directory": "nuclei-templates"
       },
       "network": "Data only; it is read by Nuclei.",
       "added": "2026-12-04",
-      "reviewed": "2026-12-24"
+      "reviewed": "2026-12-30"
     },
     {
       "id": "testssl",
@@ -346,7 +346,7 @@
       "id": "web-exposure",
       "tool": "nuclei",
       "title": "Exposed files and misconfiguration",
-      "description": "Asks a web host for well-known paths that should not be public (backups, configuration, version-control folders, admin panels) and checks for common misconfiguration and takeover conditions. Measured on 2026-12-24 against a local fixture: 1,121 templates and about 3,200 requests to the one host, nearly all GET; seven were POST or DELETE.",
+      "description": "Asks a web host for well-known paths that should not be public (backups, configuration, version-control folders, admin panels) and checks for common misconfiguration and takeover conditions. Measured on 2026-12-30 against a local fixture, with the templates at v10.5.4: 1,148 templates and about 3,300 requests to the one host, nearly all GET; seven were POST or DELETE.",
       "risk": "active",
       "layer": "application",
       "target_kinds": ["host", "ip"],
@@ -379,7 +379,7 @@
       "id": "web-known-exploited",
       "tool": "nuclei",
       "title": "Known exploited vulnerabilities",
-      "description": "Checks a web host for vulnerabilities on the CISA known-exploited list by sending the request that detects each one. These are crafted requests, many of them POST: detection, not exploitation for access, and templates tagged intrusive, dos, fuzz or bruteforce are left out. Measured on 2026-12-24 against a local fixture: 381 templates and about 1,800 requests.",
+      "description": "Checks a web host for vulnerabilities on the CISA known-exploited list by sending the request that detects each one. These are crafted requests, many of them POST: detection, not exploitation for access, and templates tagged intrusive, dos, fuzz or bruteforce are left out. Measured on 2026-12-30 against a local fixture, with the templates at v10.5.4: 394 templates and about 1,900 requests.",
       "risk": "active",
       "layer": "application",
       "target_kinds": ["host", "ip"],

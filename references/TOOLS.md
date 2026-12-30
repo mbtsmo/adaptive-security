@@ -14,7 +14,7 @@ on a known-bad and a known-good target that it still works.
 | --- | --- | --- | --- | --- |
 | asec built-in checks (`asec`) | part of this toolkit | MIT | on the machine where `asec` runs | 2026-12-24 |
 | Nuclei (`nuclei`) | v3.11.1 (Go module `github.com/projectdiscovery/nuclei/v3`) | MIT | on the machine where `asec` runs | 2026-12-24 |
-| Nuclei templates (`nuclei-templates`) | v10.5.3, commit `06e2a782a9a17331248f1d5b970e155b825213df` | MIT | on the machine where `asec` runs | 2026-12-24 |
+| Nuclei templates (`nuclei-templates`) | v10.5.4, commit `e7a2f7f0267cc447568b0463bf398a85685e6793` | MIT | on the machine where `asec` runs | 2026-12-30 |
 | testssl.sh (`testssl`) | v3.2.5, commit `4f17be931a9d60f3f987975aea8221f1a8eaf7aa` | GPL-2.0-only | on the machine where `asec` runs | 2026-12-24 |
 | Nmap (`nmap`) | 7.80 or newer (system package) | LicenseRef-Nmap | on the machine where `asec` runs | 2026-12-24 |
 | ssh-audit (`ssh-audit`) | 3.9.0 (every package hash-pinned in `tools/requirements/ssh-audit.txt`) | MIT | on the machine where `asec` runs | 2026-12-24 |
@@ -188,7 +188,7 @@ allows only the profiles that need no more.
 
 ### `web-exposure`: Exposed files and misconfiguration
 
-Asks a web host for well-known paths that should not be public (backups, configuration, version-control folders, admin panels) and checks for common misconfiguration and takeover conditions. Measured on 2026-12-24 against a local fixture: 1,121 templates and about 3,200 requests to the one host, nearly all GET; seven were POST or DELETE.
+Asks a web host for well-known paths that should not be public (backups, configuration, version-control folders, admin panels) and checks for common misconfiguration and takeover conditions. Measured on 2026-12-30 against a local fixture, with the templates at v10.5.4: 1,148 templates and about 3,300 requests to the one host, nearly all GET; seven were POST or DELETE.
 
 - Requests: 2 a second unless another rate is asked for; about 3,500 requests to a host.
 - Option `scheme`: http or https. Default: https, or http when the target's port is 80.
@@ -197,7 +197,7 @@ Asks a web host for well-known paths that should not be public (backups, configu
 
 ### `web-known-exploited`: Known exploited vulnerabilities
 
-Checks a web host for vulnerabilities on the CISA known-exploited list by sending the request that detects each one. These are crafted requests, many of them POST: detection, not exploitation for access, and templates tagged intrusive, dos, fuzz or bruteforce are left out. Measured on 2026-12-24 against a local fixture: 381 templates and about 1,800 requests.
+Checks a web host for vulnerabilities on the CISA known-exploited list by sending the request that detects each one. These are crafted requests, many of them POST: detection, not exploitation for access, and templates tagged intrusive, dos, fuzz or bruteforce are left out. Measured on 2026-12-30 against a local fixture, with the templates at v10.5.4: 394 templates and about 1,900 requests.
 
 - Requests: 2 a second unless another rate is asked for; about 2,000 requests to a host.
 - Option `scheme`: http or https. Default: https, or http when the target's port is 80.
