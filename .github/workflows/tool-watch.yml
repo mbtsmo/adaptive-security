@@ -1,8 +1,12 @@
 name: Tool release watch
 
-# Asks the upstream of each pinned tool whether a newer release exists, and
-# opens one issue for each new set of releases. It changes no file. Moving a
-# pin is a reviewed change: see "Keep current" in references/TOOL-INTAKE.md.
+# Asks the upstream of each pinned tool that the weekly pin update cannot move
+# whether a newer release exists, and opens one issue for each new set of
+# releases. It changes no file. Moving a pin is a reviewed change: see "Keep
+# current" in references/TOOL-INTAKE.md.
+#
+# The tools named in references/pins.json are left out: pin-updates.yml
+# proposes and tests their new releases, or lists them for review.
 #
 # Privilege separation: `check` talks to the upstreams with a read-only token
 # and hands over a report built only from registry names and from version
@@ -50,7 +54,10 @@ jobs:
         id: check
         run: |
           set -euo pipefail
-          scripts/asec tools outdated --json > "$RUNNER_TEMP/outdated.json"
+          # The tools the weekly pin update reports, each id on a line of its own.
+          jq -r '[.pins[] | .tools // [] | .[]] | unique | .[]' references/pins.json > "$RUNNER_TEMP/moved.txt"
+          mapfile -t moved < "$RUNNER_TEMP/moved.txt"
+          scripts/asec tools outdated --json --except "${moved[@]}" > "$RUNNER_TEMP/outdated.json"
           {
             echo "| Tool | Pinned | Latest | State |"
             echo "| --- | --- | --- | --- |"

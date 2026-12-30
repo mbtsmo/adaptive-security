@@ -514,7 +514,11 @@ def cmd_tools_check(args):
 
 
 def cmd_tools_outdated(args):
-    rows = watch.outdated(registry.load(), args.tool or None)
+    tools = registry.load()
+    unknown = sorted((set(args.tool) | set(args.skip)) - set(tools.tools))
+    if unknown:
+        raise AsecError(f"the registry has no tool named {', '.join(unknown)}; see: asec tools list")
+    rows = watch.outdated(tools, args.tool or None, skip=args.skip)
     if args.json:
         _out(json.dumps({"fingerprint": watch.fingerprint(rows), "rows": rows,
                          "report": watch.report(rows) if watch.fingerprint(rows) else ""}, indent=2))
@@ -706,8 +710,10 @@ def build_parser():
     sub.add_argument("--quick", action="store_true", help="skip the slower second profile of each tool")
     sub.set_defaults(run=cmd_tools_check)
     sub = actions.add_parser("outdated", help="ask upstream whether newer releases exist; changes nothing")
-    sub.add_argument("tool", nargs="*")
+    sub.add_argument("tool", nargs="*", help="tool ids (default: every adopted tool)")
     sub.add_argument("--json", action="store_true", help="print the result as JSON")
+    sub.add_argument("--except", dest="skip", nargs="*", default=[], metavar="TOOL",
+                     help="leave these tools out (the weekly watch leaves out the ones the pin updater reports)")
     sub.set_defaults(run=cmd_tools_outdated)
     sub = actions.add_parser("doc", help="print the tool catalogue (references/TOOLS.md) from the registry")
     sub.add_argument("--write", action="store_true", help="write the file instead of printing it")

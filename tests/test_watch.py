@@ -89,6 +89,16 @@ class Upstreams(unittest.TestCase):
         self.assertEqual(by_tool["nmap"]["state"], "not-watched")
         only = watch.outdated(shipped, ["gitleaks"], json_fetcher=lambda url: {"Version": "v0.0.1"})
         self.assertEqual([row["tool"] for row in only], ["gitleaks"])
+        asked = []
+        rest = watch.outdated(shipped, skip=["gitleaks", "nuclei", "nuclei-templates"], tag_lister=lambda url: {},
+                              json_fetcher=lambda url: asked.append(url) or {"Version": "v0.0.1"})
+        self.assertEqual({row["tool"] for row in rest},
+                         {row["tool"] for row in rows} - {"gitleaks", "nuclei", "nuclei-templates"})
+        self.assertFalse([url for url in asked if "gitleaks" in url or "nuclei" in url],
+                         "a skipped tool was asked about")
+        both = watch.outdated(shipped, ["gitleaks", "zizmor"], skip=["gitleaks"],
+                              json_fetcher=lambda url: {"info": {"version": "0.0.1"}})
+        self.assertEqual([row["tool"] for row in both], ["zizmor"])
 
 
 class Reports(unittest.TestCase):

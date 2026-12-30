@@ -1,20 +1,36 @@
 name: Weekly pin updates
 
-# Checks every tool and source pinned in references/pins.json for a newer
-# release (scripts/update_pins.py). Safe updates are applied, tested with the
-# unit tests and the scanner self-test, and proposed for a person to merge.
-# Updates that need a person's review are listed in an issue. See "Updating
-# pins" in references/DYNAMIC-TESTING.md.
+# Checks every pin in references/pins.json for a newer release
+# (scripts/update_pins.py), tests the updates that are safe to take with the
+# real tools, and proposes them in one pull request for a person to merge.
+# Pins that need a person's review are listed in an issue. See "Updating pins"
+# in references/DYNAMIC-TESTING.md.
+#
+# Privilege separation. A new release of a scanner is code nobody here has read
+# yet, and testing it means running it. So:
+#   plan     asks the upstreams with a read-only token, runs only this
+#            repository's code, and writes the update down as a plan: the new
+#            versions, commits and digests, each checked for its shape.
+#   test     applies the plan, installs the updated tools and runs their
+#            detector checks, with a read-only token. It hands nothing on but
+#            pass or fail.
+#   propose  holds the token that can push a branch and open a pull request.
+#            It applies the same plan with this repository's own script, which
+#            checks every value again. It asks no upstream, and it installs and
+#            runs no tool.
+#   report   holds the token that can write issues, and checks out nothing.
 
 on:
   schedule:
     - cron: "17 8 * * 1" # Mondays, 08:17 UTC
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Check and test, and show the result in the run only: push nothing, open nothing"
+        type: boolean
+        default: false
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+permissions: {}
 
 concurrency:
   group: pin-updates
@@ -22,53 +38,170 @@ concurrency:
 
 env:
   BRANCH: pin-updates/weekly
+  PROPOSAL_TITLE: Update pinned tools
+  NO_PR_TITLE: "Pinned tools have updates: review pin-updates/weekly"
+  REVIEW_TITLE: Pinned sources need review
+  FAILURE_TITLE: Weekly pin update is failing
 
 jobs:
-  update:
+  plan:
+    name: Ask upstreams
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read # read this repository; this job gets no write access
+    outputs:
+      applied: ${{ steps.check.outputs.applied }}
+      plan: ${{ steps.check.outputs.plan }}
+      review: ${{ steps.check.outputs.review }}
+      review_key: ${{ steps.check.outputs.review_key }}
+      summary: ${{ steps.check.outputs.summary }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Test scripts
-        run: python3 -m unittest discover -s scripts
+      - name: Test the updater
+        run: python3 -m unittest discover -s scripts -p test_update_pins.py
 
       - name: Check pins
         id: check
         run: |
           set +e
-          python3 scripts/update_pins.py --apply --summary "$RUNNER_TEMP/summary.md" --outputs "$GITHUB_OUTPUT"
+          python3 scripts/update_pins.py --apply --write-plan "$RUNNER_TEMP/plan.json" \
+            --summary "$RUNNER_TEMP/summary.md" --outputs "$RUNNER_TEMP/outputs"
           rc=$?
           set -e
           case "$rc" in
             0|2) ;;
             *) exit "$rc" ;;
           esac
+          cat "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          # Handed to the later jobs as data, never as code.
+          {
+            grep -E '^(applied|review|review_key)=' "$RUNNER_TEMP/outputs"
+            echo "plan=$(base64 -w0 "$RUNNER_TEMP/plan.json")"
+            echo "summary=$(base64 -w0 "$RUNNER_TEMP/summary.md")"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Test the update
-        if: steps.check.outputs.applied == 'true'
+  test:
+    name: Test the updated tools
+    needs: plan
+    if: needs.plan.outputs.applied == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read # read this repository; unreviewed releases run here, so this job gets no write access
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Apply the planned update
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
         run: |
           set -euo pipefail
+          base64 -d <<< "$PLAN" > "$RUNNER_TEMP/plan.json"
+          rc=0
+          python3 scripts/update_pins.py --apply --plan "$RUNNER_TEMP/plan.json" || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::the planned update could not be applied (update_pins.py ended with $rc)"
+            exit 1
+          fi
+
+      - name: Run the tests on the updated repository
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s tests -t .
           python3 -m unittest discover -s scripts
           python3 scripts/upstream_sync.py verify
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq bsdextrautils dnsutils
-          export PREFIX="$RUNNER_TEMP/tools"
-          scripts/install_dynamic_tools.sh
-          scripts/check_dynamic_detectors.sh
 
-      - name: Propose update
-        if: steps.check.outputs.applied == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.repository.default_branch }}
+      - name: Install the system packages the tools need
         run: |
           set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nmap bsdextrautils openssl python3-venv
+
+      - name: Install the tools at the updated pins
+        run: |
+          set -euo pipefail
+          echo "ASEC_TOOLS=$RUNNER_TEMP/asec-tools" >> "$GITHUB_ENV"
+          ASEC_TOOLS="$RUNNER_TEMP/asec-tools" scripts/asec tools install
+
+      - name: Check that the installed tools are the pinned ones
+        run: scripts/asec tools verify
+
+      - name: Check that each tool detects what it should
+        run: scripts/asec tools check
+
+  propose:
+    name: Propose update
+    needs: [plan, test]
+    if: needs.plan.outputs.applied == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push the proposal branch
+      pull-requests: write # open the update pull request, or comment on an open one
+      issues: write # fall back to an issue when Actions may not open pull requests
+    env:
+      BASE: ${{ github.event.repository.default_branch }}
+      DRY_RUN: ${{ inputs.dry_run == true || github.ref_name != github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Apply the planned update
+        id: stage
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+        run: |
+          set -euo pipefail
+          # The plan is data. This repository's own script applies it and refuses
+          # a value that does not look like a version, a commit or a digest, a
+          # release that is not newer, and an update that needs a person's review.
+          base64 -d <<< "$PLAN" > "$RUNNER_TEMP/plan.json"
+          rc=0
+          python3 scripts/update_pins.py --apply --plan "$RUNNER_TEMP/plan.json" \
+            --summary "$RUNNER_TEMP/summary.md" --outputs "$RUNNER_TEMP/outputs" || rc=$?
+          if [ "$rc" -ne 2 ]; then
+            echo "::error::the planned update could not be applied (update_pins.py ended with $rc)"
+            exit 1
+          fi
+          grep '^applied_key=' "$RUNNER_TEMP/outputs" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the proposal
+        env:
+          GH_TOKEN: ${{ github.token }} # only this step holds the token that can write
+          KEY: ${{ steps.stage.outputs.applied_key }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$KEY" =~ ^[A-Za-z0-9@.,:_-]+$ ]]; then
+            echo "::error::the update has no name to be proposed under"
+            exit 1
+          fi
+          # In a dry run every change to the repository is printed, not made.
+          act() {
+            if [ "$DRY_RUN" = true ]; then
+              printf 'dry run, not executing:'; printf ' %q' "$@"; echo
+            else
+              "$@"
+            fi
+          }
+          # An open issue with exactly this title that a bot opened.
+          find_issue() {
+            gh issue list --state open --search "in:title \"$1\"" --limit 100 --json number,title,author \
+              | jq -r --arg t "$1" '[.[] | select(.title == $t and .author.is_bot)][0].number // empty'
+          }
+
+          gh auth setup-git
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git switch -c "$BRANCH"
-          git commit -q -a -m "Update pinned tools"
-          key=$(git rev-parse HEAD:references/pins.json)
+          git switch -q -c "$BRANCH"
+          git add -u
+          git commit -q -m "$PROPOSAL_TITLE" -m "Release set: $KEY"
           {
             echo "The weekly check found newer releases of pinned tools."
             echo
@@ -76,36 +209,50 @@ jobs:
             echo
             echo "## Tested"
             echo
-            echo "The unit tests and the scanner self-test (\`scripts/check_dynamic_detectors.sh\`) passed"
-            echo "with these versions in $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID."
-            echo "A pull request opened by a workflow does not normally start this repository's other"
-            echo "checks, so that run is the test record. Closing without merging declines these versions."
+            echo "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID applied this update on a"
+            echo "clean runner, ran the unit tests, installed every adopted tool at its pin and ran the"
+            echo "detector checks (\`scripts/asec tools check\`). All passed. Tools that run elsewhere"
+            echo "(ZAP, PentAGI) were not exercised. GitHub holds this repository's own checks on a pull"
+            echo "request that a workflow opened until someone with write access selects **Approve"
+            echo "workflows to run**."
             echo
-            echo "Pins fingerprint: \`$key\`"
+            echo "## Before merging"
+            echo
+            echo "Read what changed in each release and check that its licence file is the same (\"Keep"
+            echo "current\" in \`references/TOOL-INTAKE.md\`). For a template or rule set, read what was"
+            echo "added: new checks can change what a profile sends. Closing without merging declines these"
+            echo "releases; keep the branch so they are not proposed again."
+            echo
+            echo "Release set: \`$KEY\`"
           } > "$RUNNER_TEMP/body.md"
 
-          # Never overwrite an open PR: it may already carry review edits.
+          # Never overwrite an open PR: it may already carry review edits. Say
+          # once per set of releases that something newer exists.
           pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
           if [ -n "$pr" ]; then
             existing=$(gh pr view "$pr" --json body,comments --jq '.body, .comments[].body')
-            if grep -qF "$key" <<< "$existing"; then
-              echo "Open PR #$pr already proposes these versions."
+            if grep -qxF "Release set: \`$KEY\`" <<< "$existing"; then
+              echo "Open PR #$pr already proposes these releases."
             else
-              gh pr comment "$pr" --body-file "$RUNNER_TEMP/body.md"
-              echo "Commented on open PR #$pr with newer versions; branch left unchanged."
+              act gh pr comment "$pr" --body-file "$RUNNER_TEMP/body.md"
+              echo "Open PR #$pr proposes older releases; noted the newer ones there and left the branch alone."
             fi
             exit 0
           fi
 
-          if git fetch -q origin "$BRANCH" 2>/dev/null \
-              && [ "$(git rev-parse FETCH_HEAD:references/pins.json)" = "$key" ]; then
-            echo "These versions are already on $BRANCH (declined, or awaiting review via issue)."
+          # No open PR. If the branch already holds these releases, they were
+          # declined (PR closed without merging) or await review through the issue.
+          held=""
+          if git fetch -q origin "$BRANCH" 2>/dev/null; then
+            held=$(git log -1 --format=%B FETCH_HEAD)
+          fi
+          if grep -qxF "Release set: $KEY" <<< "$held"; then
+            echo "These releases are already on $BRANCH (declined, or awaiting review through the issue)."
             exit 0
           fi
 
-          git push -q --force origin "$BRANCH"
-          if ! gh pr create --base "$BASE" --head "$BRANCH" \
-              --title "Update pinned tools" --body-file "$RUNNER_TEMP/body.md"; then
+          act git push -q --force origin "HEAD:refs/heads/$BRANCH"
+          if ! act gh pr create --base "$BASE" --head "$BRANCH" --title "$PROPOSAL_TITLE" --body-file "$RUNNER_TEMP/body.md"; then
             {
               echo "A pull request could not be opened. Enable **Settings → Actions → General →"
               echo "Workflow permissions → Allow GitHub Actions to create and approve pull requests**,"
@@ -114,54 +261,90 @@ jobs:
               echo
               cat "$RUNNER_TEMP/body.md"
             } > "$RUNNER_TEMP/issue.md"
-            gh issue create --title "Pinned tools have updates: review $BRANCH" \
-              --body-file "$RUNNER_TEMP/issue.md"
+            issue=$(find_issue "$NO_PR_TITLE")
+            if [ -n "$issue" ]; then
+              act gh issue comment "$issue" --body-file "$RUNNER_TEMP/issue.md"
+            else
+              act gh issue create --title "$NO_PR_TITLE" --body-file "$RUNNER_TEMP/issue.md"
+            fi
           fi
 
-      - name: List pins that need review
-        if: steps.check.outputs.review == 'true'
+  report:
+    name: Report what needs a person
+    needs: [plan, test, propose]
+    # Real runs only: a dry run or a run from another branch opens and closes nothing.
+    if: always() && inputs.dry_run != true && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # open, comment on or close this workflow's own issues
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: List the pins that need review
+        if: needs.plan.outputs.review == 'true'
         env:
-          GH_TOKEN: ${{ github.token }}
-          REVIEW_KEY: ${{ steps.check.outputs.review_key }}
+          REVIEW_KEY: ${{ needs.plan.outputs.review_key }}
+          SUMMARY: ${{ needs.plan.outputs.summary }}
         run: |
           set -euo pipefail
-          title="Pinned sources need review"
+          if ! [[ "$REVIEW_KEY" =~ ^[A-Za-z0-9@.,:_-]+$ ]]; then
+            echo "::error::the plan job handed over something that is not a list of releases"
+            exit 1
+          fi
+          base64 -d <<< "$SUMMARY" > "$RUNNER_TEMP/summary.md"
           {
             sed -n '/^### Needs a person to review/,/^$/p' "$RUNNER_TEMP/summary.md"
             echo
+            echo "Closing this issue declines these releases. The next one opens when a newer one appears."
+            echo
             echo "Review key: \`$REVIEW_KEY\`"
           } > "$RUNNER_TEMP/review.md"
-          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
-          if [ -z "$n" ]; then
-            gh issue create --title "$title" --body-file "$RUNNER_TEMP/review.md"
-          elif gh issue view "$n" --json body,comments --jq '.body, .comments[].body' | grep -qF "$REVIEW_KEY"; then
-            echo "Issue #$n already lists these versions."
+          # Issues with exactly this title that a bot opened, open or closed. A
+          # closed one that carries this key means these releases were declined.
+          issues=$(gh issue list --state all --search "in:title \"$REVIEW_TITLE\"" --limit 100 \
+              --json number,title,author,state,body,comments \
+            | jq --arg t "$REVIEW_TITLE" '[.[] | select(.title == $t and .author.is_bot)]')
+          if jq -e --arg k "Review key: \`$REVIEW_KEY\`" \
+              'any(.[]; (.body | contains($k)) or any(.comments[]?; .body | contains($k)))' <<< "$issues" > /dev/null; then
+            echo "These releases were already listed; nothing to do."
+            exit 0
+          fi
+          open=$(jq -r '[.[] | select(.state == "OPEN")][0].number // empty' <<< "$issues")
+          if [ -n "$open" ]; then
+            gh issue comment "$open" --body-file "$RUNNER_TEMP/review.md"
           else
-            gh issue comment "$n" --body-file "$RUNNER_TEMP/review.md"
+            gh issue create --title "$REVIEW_TITLE" --body-file "$RUNNER_TEMP/review.md"
           fi
 
-      - name: Close recovered failure issue
-        if: success()
+      - name: Open, update or close the failure issue
+        if: always()
         env:
-          GH_TOKEN: ${{ github.token }}
+          PLAN: ${{ needs.plan.result }}
+          TEST: ${{ needs.test.result }}
+          PROPOSE: ${{ needs.propose.result }}
         run: |
-          title="Weekly pin update is failing"
-          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
-          if [ -n "$n" ]; then
-            gh issue comment "$n" --body "Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID passed."
-            gh issue close "$n" --reason completed
-          fi
-
-      - name: Report failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          title="Weekly pin update is failing"
-          body="Run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID failed, so no update was proposed. A lookup failed, or the tests or the scanner self-test did not pass with the newer versions. Until a run passes, treat the pinned tools as possibly out of date."
-          n=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number // empty')
-          if [ -n "$n" ]; then
-            gh issue comment "$n" --body "$body"
+          set -euo pipefail
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          case "$PLAN/$TEST/$PROPOSE" in
+            *cancelled*) echo "Run cancelled; the failure issue is left as it was."; exit 0 ;;
+            success/success/success | success/skipped/skipped) healthy=true ;;
+            *) healthy=false ;;
+          esac
+          # An open issue with exactly this title that a bot opened.
+          issue=$(gh issue list --state open --search "in:title \"$FAILURE_TITLE\"" --limit 100 --json number,title,author \
+            | jq -r --arg t "$FAILURE_TITLE" '[.[] | select(.title == $t and .author.is_bot)][0].number // empty')
+          if [ "$healthy" = true ]; then
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "Run $run_url passed."
+              gh issue close "$issue" --reason completed
+            fi
           else
-            gh issue create --title "$title" --body "$body"
+            body="Run $run_url failed (asking upstreams: $PLAN, testing the update: $TEST, proposing it: $PROPOSE), so no update was proposed. A lookup failed, or the tests or the detector checks did not pass with the newer releases. Until a run passes, treat the pinned tools as possibly out of date."
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "$body"
+            else
+              gh issue create --title "$FAILURE_TITLE" --body "$body"
+            fi
           fi

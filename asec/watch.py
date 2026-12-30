@@ -1,8 +1,10 @@
-"""Tell when a pinned tool has a newer release, and when a watched candidate does.
+"""Tell when a pinned tool has a newer release.
 
 This only reports. Moving a pin is a person's decision, made through the steps
 in references/TOOL-INTAKE.md: read the changes and the licence, change the pin,
-install it and pass the detector check.
+install it and pass the detector check. For the pins that scripts/update_pins.py
+knows (references/pins.json), the weekly pin-update job prepares that change and
+tests it; the weekly watch leaves those tools out and reports the rest.
 
 Everything read from the internet here is treated as untrusted: a version is
 used only if it is plain digits and dots, and a commit only if it is 40 hex
@@ -101,11 +103,14 @@ def _pinned(tool):
     return install.get("version") or install.get("tag")
 
 
-def outdated(tools, tool_ids=None, **fetchers):
-    """One row for each adopted tool: its pin, the latest release and whether that is newer."""
+def outdated(tools, tool_ids=None, skip=(), **fetchers):
+    """One row for each adopted tool: its pin, the latest release and whether that is newer.
+
+    `tool_ids` narrows the rows to those tools; `skip` leaves tools out.
+    """
     rows = []
     for tool in tools.tools.values():
-        if tool.status != "adopted" or (tool_ids and tool.id not in tool_ids):
+        if tool.status != "adopted" or (tool_ids and tool.id not in tool_ids) or tool.id in skip:
             continue
         pinned = _pinned(tool)
         row = {"tool": tool.id, "name": tool.name, "pinned": pinned, "latest": None, "commit": None,

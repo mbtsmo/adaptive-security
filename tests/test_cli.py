@@ -199,6 +199,19 @@ class CommandLine(unittest.TestCase):
         self.assertIn("| Fake scanner (`fake`) | `v1.2.3` | `v1.3.0` |", data["report"])
         self.assertEqual(json.dumps(registry.load().tools["fake"].install, sort_keys=True), before)
 
+    def test_outdated_can_leave_tools_out_and_refuses_a_name_the_registry_does_not_have(self):
+        with mock.patch.object(watch, "outdated", return_value=[]) as asked:
+            self.assertEqual(self.asec("tools", "outdated", "--json", "--except", "fake")[0], cli.OK)
+            self.assertEqual((asked.call_args.args[1], asked.call_args.kwargs), (None, {"skip": ["fake"]}))
+            self.assertEqual(self.asec("tools", "outdated", "--json", "--except")[0], cli.OK)   # nothing to leave out
+            self.assertEqual(asked.call_args.kwargs, {"skip": []})
+            asked.reset_mock()
+            for argv in (("--except", "fake", "fakee"), ("fakee",)):
+                code, out, err = self.asec("tools", "outdated", *argv)
+                self.assertEqual(code, cli.ERROR)
+                self.assertIn("the registry has no tool named fakee", out + err)
+            asked.assert_not_called()
+
     def test_the_report_is_printed_or_written(self):
         self.run_scan()
         code, out, _ = self.asec("report", "lab", "--stdout")
