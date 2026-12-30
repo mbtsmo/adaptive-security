@@ -183,9 +183,7 @@ def launcher_package(command, args):
     """Return (kind, package) for a package launcher, or (None, None)."""
     base = os.path.basename(command)
     words = [a for a in args if isinstance(a, str)]
-    if base in ("pnpm", "yarn") and words[:1] == ["dlx"]:
-        base, words = "npx", words[1:]
-    elif base == "npm" and words[:1] == ["exec"]:
+    if (base in ("pnpm", "yarn") and words[:1] == ["dlx"]) or (base == "npm" and words[:1] == ["exec"]):
         base, words = "npx", words[1:]
     elif base == "uv" and words[:2] == ["tool", "run"]:
         base, words = "uvx", words[2:]

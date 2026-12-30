@@ -22,6 +22,7 @@ Exit codes for find: 0 not present in any inventory; 1 present; 2 error
 import argparse
 import base64
 import binascii
+import contextlib
 import hashlib
 import json
 import sys
@@ -59,11 +60,9 @@ def hashes(integrity):
     for part in (integrity or "").split():
         algorithm, _, encoded = part.partition("-")
         if algorithm in HASH_NAMES:
-            try:
+            with contextlib.suppress(binascii.Error, ValueError):  # a hash that is not base64 is left out
                 out.append({"alg": HASH_NAMES[algorithm],
                             "content": base64.b64decode(encoded, validate=True).hex()})
-            except (binascii.Error, ValueError):
-                pass
     return out
 
 
@@ -73,7 +72,7 @@ def generate(lockfile):
     try:
         lock = json.loads(raw)
     except ValueError as exc:
-        raise SbomError(f"{lockfile} is not valid JSON: {exc}")
+        raise SbomError(f"{lockfile} is not valid JSON: {exc}") from None
     packages = lock.get("packages") if isinstance(lock, dict) else None
     if not isinstance(packages, dict):
         raise SbomError(f"{lockfile} has no 'packages' section; lockfile version 2 or 3 is required")
@@ -163,7 +162,7 @@ def find(spec, paths):
         try:
             doc = json.loads(file.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            raise SbomError(f"{file} could not be read as JSON: {exc}")
+            raise SbomError(f"{file} could not be read as JSON: {exc}") from None
         if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX" \
                 or not isinstance(doc.get("components"), list):
             raise SbomError(f"{file} is not a CycloneDX inventory with a components list")

@@ -96,7 +96,8 @@ class AgentConfig(unittest.TestCase):
                          [("high", "SessionStart"), ("medium", "PostToolUse")])
 
     def test_plugin_hook_files_are_checked(self):
-        self.write("hooks/hooks.json", {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "./notify.sh"}]}]}})
+        hook = {"type": "command", "command": "./notify.sh"}
+        self.write("hooks/hooks.json", {"hooks": {"Stop": [{"hooks": [hook]}]}})
         self.assertEqual(self.rules(), [("hook", "medium")])
 
     def test_unparsable_config_fails_instead_of_passing(self):
