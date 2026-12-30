@@ -42,14 +42,14 @@ def read_file(path, ref, repo):
     if ref is None:
         target = Path(repo) / path
         return target.read_text(encoding="utf-8") if target.is_file() else None
-    exists = subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{ref}:{path}"], capture_output=True)
+    exists = subprocess.run(["git", "-C", repo, "cat-file", "-e", f"{ref}:{path}"], capture_output=True, check=False)
     if exists.returncode != 0:
         known = subprocess.run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-                               capture_output=True)
+                               capture_output=True, check=False)
         if known.returncode != 0:
             raise RiskFileError(f"{ref} is not a commit in {repo}")
         return None
-    shown = subprocess.run(["git", "-C", repo, "show", f"{ref}:{path}"], capture_output=True)
+    shown = subprocess.run(["git", "-C", repo, "show", f"{ref}:{path}"], capture_output=True, check=False)
     if shown.returncode != 0:
         raise RiskFileError(f"could not read {path} at {ref}")
     return shown.stdout.decode("utf-8")
@@ -68,7 +68,7 @@ def validate(text):
     try:
         data = json.loads(text)
     except ValueError as exc:
-        raise RiskFileError(f"not valid JSON: {exc}")
+        raise RiskFileError(f"not valid JSON: {exc}") from None
     if not isinstance(data, dict) or data.get("schema") != 1 or not isinstance(data.get("risks"), list) \
             or set(data) != {"schema", "risks"}:
         raise RiskFileError('must be {"schema": 1, "risks": [...]} with no other keys')

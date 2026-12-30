@@ -25,6 +25,7 @@ check ran and failed); 1 anything else; 2 usage error.
 """
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
@@ -43,11 +44,12 @@ LOG_TAIL_CHARS = 2000
 def git_state(cwd):
     """Return (commit, uncommitted changes) or (None, None) outside a repository."""
     try:
-        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True, timeout=30)
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd, capture_output=True, text=True, timeout=30,
+                              check=False)
         if head.returncode != 0:
             return None, None
         status = subprocess.run(["git", "status", "--porcelain"], cwd=cwd, capture_output=True, text=True,
-                                timeout=60)
+                                timeout=60, check=False)
         return head.stdout.strip(), bool(status.stdout.strip()) if status.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None, None
@@ -63,10 +65,8 @@ def run_check(command, expect, timeout, cwd="."):
     try:
         raw, _ = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        try:
+        with contextlib.suppress(ProcessLookupError):  # it ended on its own in the meantime
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
         raw, _ = process.communicate()
         return "error", f"timeout after {timeout} seconds", None, raw.decode("utf-8", errors="replace")
     output = raw.decode("utf-8", errors="replace")

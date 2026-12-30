@@ -161,15 +161,19 @@ Before merging a sync pull request, a human or assistant reviewer must:
    range, tools, output fields and workflow steps.
 3. Update the precedence table in the same pull request. Route new exclusions
    to their coverage domain, drop overrides for removed ones, and update
-   known_differences_from_public for built-in changes.
+   known_differences_from_public for built-in changes. For a public change,
+   move the two links under Provenance to the new commit; a test fails until
+   they name the commit in sources.json.
 4. Hold any change that widens authority, adds write, network or posting
    actions to the pass, or weakens SKILL.md's safety rules; record why.
-5. Run `python3 -m unittest discover -s scripts` and
+5. Run `python3 -m unittest discover -s tests -t .` and
    `python3 scripts/upstream_sync.py verify`, then work through the acceptance
    cases below. Record which were executed and which were reasoning only.
 
 Closing a sync pull request without merging declines that upstream state; a later
-change is proposed again. Merging stays deliberate because this method directs an
+change is proposed again. Keep the upstream-sync/security-review branch after
+declining: it is the record of the declined state, and deleting it gets the same
+state proposed again. Merging stays deliberate because this method directs an
 assistant that may hold production authority. In Claude Code, the built-in path
 already runs Anthropic's current version; the pull request aligns this table.
 
@@ -192,7 +196,7 @@ Apart from the vendored /security-review command, these are concise,
 independently written adaptations, not copies of upstream skill files or a claim
 of Anthropic execution.
 
-- [Security-review command](https://github.com/anthropics/claude-code-security-review/blob/0c6a49f1fa56a1d472575da86a94dbc1edb78eda/.claude/commands/security-review.md): vendored verbatim under references/upstream/ at the commit in sources.json; [README](https://github.com/anthropics/claude-code-security-review/blob/0c6a49f1fa56a1d472575da86a94dbc1edb78eda/README.md) for integration considerations. Repository license: MIT.
+- [Security-review command](https://github.com/anthropics/claude-code-security-review/blob/c19afa74097b892109a6598b94297280ce7d1beb/.claude/commands/security-review.md): vendored verbatim under references/upstream/ at the commit in sources.json; [README](https://github.com/anthropics/claude-code-security-review/blob/c19afa74097b892109a6598b94297280ce7d1beb/README.md) for integration considerations. Repository license: MIT.
 - [Triage](https://github.com/anthropics/defending-code-reference-harness/blob/d3bea6b5793b5f3d59a75ebe69a58efa88383145/.claude/skills/triage/SKILL.md): source verification, root-cause grouping and prioritization.
 - [Threat model](https://github.com/anthropics/defending-code-reference-harness/blob/d3bea6b5793b5f3d59a75ebe69a58efa88383145/.claude/skills/threat-model/SKILL.md): source-derived modelling and persistent threat classes.
 - [Patch](https://github.com/anthropics/defending-code-reference-harness/blob/d3bea6b5793b5f3d59a75ebe69a58efa88383145/.claude/skills/patch/SKILL.md): root-cause fixes, sibling variants and bypass review. Reference harness license: Apache-2.0.

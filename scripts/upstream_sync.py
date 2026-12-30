@@ -13,7 +13,13 @@ Tracked sources are pinned in references/upstream/sources.json:
            Claude Code chooses at run time) are recorded.
 
 Downloaded code is never executed. Any fetch, integrity, parse or ambiguity
-failure is an error (exit 1), never "unchanged".
+failure is an error (exit 1), never "unchanged". --apply is all-or-nothing:
+nothing is written unless every requested source was checked successfully.
+
+`fingerprint` prints an identifier for the upstream state a lock describes. It
+covers only the content hashes, so the same upstream state has the same
+fingerprint on every run; the sync workflow uses it to avoid proposing a state
+that is already proposed or was declined.
 
 Exit codes: 0 all checked sources match the lock; 2 at least one source changed
 (with --apply the lock and vendored files were updated); 1 error.
@@ -49,6 +55,7 @@ LAST_STEP = "3. Filter out any vulnerabilities where the sub-task reported a con
 MAX_BODY_BYTES = 200_000
 MAX_TARBALL_BYTES = 600 * 1024 * 1024
 MIT_MARKERS = ("MIT License", "Permission is hereby granted, free of charge")
+MAX_DIFF_CHARS = 40_000  # keeps a pull request body under GitHub's 65,536-character limit
 HTTP_TIMEOUT = 120
 
 
@@ -64,17 +71,75 @@ def today():
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
 
-def load_lock():
-    with open(LOCK_PATH, encoding="utf-8") as f:
+_SHA256 = re.compile(r"^[0-9a-f]{64}\Z")
+
+
+def load_lock(path=None):
+    path = Path(path) if path else LOCK_PATH
+    with open(path, encoding="utf-8") as f:
         lock = json.load(f)
-    if lock.get("schema") != 1:
-        raise SyncError(f"unsupported lock schema in {LOCK_PATH}")
+    if not isinstance(lock, dict) or lock.get("schema") != 1:
+        raise SyncError(f"unsupported lock schema in {path}")
+    try:
+        digests = (lock["sources"]["public"]["sha256"], lock["sources"]["public"]["license_sha256"],
+                   lock["sources"]["builtin"]["body_sha256"])
+    except (KeyError, TypeError):
+        raise SyncError(f"{path} lacks a pinned public or builtin source") from None
+    if not all(isinstance(d, str) and _SHA256.match(d) for d in digests):
+        raise SyncError(f"{path} holds a digest that is not a lowercase SHA-256")
     return lock
+
+
+def write_atomic(path, data):
+    """Write bytes through a temporary file so an interrupted run leaves no torn file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
 
 
 def save_lock(lock):
     text = json.dumps(lock, indent=2, ensure_ascii=False) + "\n"
-    LOCK_PATH.write_text(text, encoding="utf-8")
+    write_atomic(LOCK_PATH, text.encode("utf-8"))
+
+
+def state_fingerprint(lock):
+    """Identify the upstream state a lock describes, independent of when it was read.
+
+    Only the content hashes take part. The retrieval date, the upstream commit
+    and the Claude Code version are left out: they change from run to run (or
+    release to release) while the reviewed content stays the same, and a
+    fingerprint that moved with them would make every run look like news.
+    """
+    sources = lock["sources"]
+    state = {
+        "builtin": {"body_sha256": sources["builtin"]["body_sha256"]},
+        "public": {key: sources["public"][key] for key in ("sha256", "license_sha256")},
+    }
+    return sha256_bytes(json.dumps(state, sort_keys=True, separators=(",", ":")).encode())
+
+
+def fenced(text, info=""):
+    """Wrap text in a Markdown code fence that the text itself cannot close.
+
+    The vendored command contains ``` fences of its own, and a diff context
+    line is one space plus the original line: still a valid closing fence. The
+    fence used here is longer than any run of backticks in the text.
+    """
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    if not text.endswith("\n"):
+        text += "\n"
+    return f"{fence}{info}\n{text}{fence}\n"
+
+
+def unified_diff(old, new, fromfile, tofile):
+    """A unified diff as one string, one line per row whatever the inputs' line
+    endings or missing final newline (which difflib would otherwise glue together)."""
+    rows = list(difflib.unified_diff(old.splitlines(), new.splitlines(),
+                                     fromfile=fromfile, tofile=tofile, lineterm=""))
+    return "\n".join(rows) + "\n" if rows else ""
 
 
 def http_get(url, limit):
@@ -95,7 +160,7 @@ def http_get(url, limit):
 
 def git(cwd, *args):
     result = subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, timeout=600,
+        ["git", *args], cwd=cwd, capture_output=True, timeout=600, check=False,
         env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"},
     )
     if result.returncode != 0:
@@ -191,7 +256,7 @@ def fetch_public(src):
         try:
             content = git(repo, "show", f"HEAD:{src['path']}")
         except SyncError:
-            raise SyncError(f"public: {src['path']} is absent at upstream HEAD; it may have moved")
+            raise SyncError(f"public: {src['path']} is absent at upstream HEAD; it may have moved") from None
         licence = git(repo, "show", f"HEAD:{src['license_path']}")
     licence_text = licence.decode("utf-8", errors="replace")
     if not all(marker in licence_text for marker in MIT_MARKERS):
@@ -199,45 +264,46 @@ def fetch_public(src):
     return {"commit": commit, "content": content, "licence": licence}
 
 
-def check_public(src, apply, notes):
+def check_public(src, notes):
+    """Compare the public source with the lock. Return the fetched state when it
+    changed (for apply_public), or None when it matches. Writes nothing."""
     new = fetch_public(src)
     vendored = ROOT / src["vendored_path"]
-    vendored_licence = ROOT / src["vendored_license_path"]
     changed = (
         sha256_bytes(new["content"]) != src["sha256"]
         or sha256_bytes(new["licence"]) != src["license_sha256"]
     )
     if not changed:
         notes.append(f"- public: unchanged (file last changed in `{src['commit'][:12]}`).")
-        return False
+        return None
 
+    content_changed = sha256_bytes(new["content"]) != src["sha256"]
     old_text = vendored.read_text(encoding="utf-8") if vendored.exists() else ""
-    diff = "".join(difflib.unified_diff(
-        old_text.splitlines(keepends=True),
-        new["content"].decode("utf-8", errors="replace").splitlines(keepends=True),
-        fromfile=f"security-review.md@{src['commit'][:12]}",
-        tofile=f"security-review.md@{new['commit'][:12]}",
-    ))
+    diff = unified_diff(old_text, new["content"].decode("utf-8", errors="replace"),
+                        f"security-review.md@{src['commit'][:12]}",
+                        f"security-review.md@{new['commit'][:12]}")
     compare = f"https://github.com/{src['repository']}/compare/{src['commit']}...{new['commit']}"
     notes.append(f"- public: **changed** `{src['commit'][:12]}` → `{new['commit'][:12]}` ([compare]({compare})).")
     if sha256_bytes(new["licence"]) != src["license_sha256"]:
         notes.append("  - Upstream LICENSE text changed (still MIT); review the new notice.")
     if diff:
-        notes.append("\n<details><summary>security-review.md diff</summary>\n\n```diff\n"
-                     + diff[:40000] + ("\n… truncated\n" if len(diff) > 40000 else "")
-                     + "```\n</details>\n")
+        shown = diff[:MAX_DIFF_CHARS] + ("\n… truncated\n" if len(diff) > MAX_DIFF_CHARS else "")
+        notes.append("\n<details><summary>security-review.md diff</summary>\n\n"
+                     + fenced(shown, "diff") + "</details>\n")
+    elif content_changed:
+        notes.append("  - No line differs: the change is in line endings or the final newline.")
+    return new
 
-    if apply:
-        vendored.parent.mkdir(parents=True, exist_ok=True)
-        vendored.write_bytes(new["content"])
-        vendored_licence.write_bytes(new["licence"])
-        src.update({
-            "commit": new["commit"],
-            "sha256": sha256_bytes(new["content"]),
-            "license_sha256": sha256_bytes(new["licence"]),
-            "retrieved": today(),
-        })
-    return True
+
+def apply_public(src, new):
+    write_atomic(ROOT / src["vendored_path"], new["content"])
+    write_atomic(ROOT / src["vendored_license_path"], new["licence"])
+    src.update({
+        "commit": new["commit"],
+        "sha256": sha256_bytes(new["content"]),
+        "license_sha256": sha256_bytes(new["licence"]),
+        "retrieved": today(),
+    })
 
 
 # ---------------------------------------------------------------------------
@@ -266,7 +332,13 @@ def fetch_builtin_binary(src):
     return version, b"".join(candidates)
 
 
-def check_builtin(src, public_src, apply, notes, binary=None, show_diff=False):
+def check_builtin(src, public_content, notes, binary=None, show_diff=False):
+    """Compare the built-in prompt with the lock. Return (changed, update), where
+    update holds the lock fields main() records when applying. Writes nothing.
+
+    public_content is the public command to compare against: the vendored copy,
+    or the newly fetched one when the public source changed in the same run.
+    """
     if binary:
         data = Path(binary).read_bytes()
         version = f"local file {Path(binary).name}"
@@ -275,25 +347,19 @@ def check_builtin(src, public_src, apply, notes, binary=None, show_diff=False):
     body = extract_single_body(data, f"builtin ({version})")
     body_sha = sha256_bytes(body.encode("utf-8"))
 
-    vendored = (ROOT / public_src["vendored_path"]).read_bytes()
-    public_body = extract_single_body(vendored, "vendored public copy")
+    public_body = extract_single_body(public_content, "public copy")
     matches_public = body == public_body
 
     if show_diff:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             raise SyncError("--show-diff is refused in GitHub Actions: logs of a public repository are public")
-        sys.stdout.writelines(difflib.unified_diff(
-            public_body.splitlines(keepends=True), body.splitlines(keepends=True),
-            fromfile="vendored public body", tofile=f"built-in body ({version})",
-        ))
-        print()
+        print(unified_diff(public_body, body, "public body", f"built-in body ({version})"))
 
     if body_sha == src["body_sha256"]:
-        if apply and not binary:
-            src["matches_public"] = matches_public  # the public copy may have changed
         notes.append(f"- builtin: unchanged in Claude Code {version} "
                      f"({'matches' if matches_public else 'differs from'} the vendored public copy).")
-        return False
+        # The public copy may have changed in this run, so the comparison can move.
+        return False, {"matches_public": matches_public}
 
     notes.append(
         f"- builtin: **changed** since Claude Code {src['version']}; now read from {version}. "
@@ -302,18 +368,57 @@ def check_builtin(src, public_src, apply, notes, binary=None, show_diff=False):
         "`python3 scripts/upstream_sync.py check --source builtin --show-diff` locally to review it, "
         "then update `known_differences_from_public` in the lock."
     )
-    if apply and not binary:
-        src.update({
-            "version": version,
-            "body_sha256": body_sha,
-            "matches_public": matches_public,
-            "retrieved": today(),
-        })
-    return True
+    return True, {
+        "version": version,
+        "body_sha256": body_sha,
+        "matches_public": matches_public,
+        "retrieved": today(),
+    }
 
 
 # ---------------------------------------------------------------------------
 # Offline verification
+
+
+# The only lock fields a sync may change, with the shape each must have.
+SYNC_FIELDS = {
+    "public": {
+        "commit": re.compile(r"^[0-9a-f]{40}\Z"),
+        "sha256": _SHA256,
+        "license_sha256": _SHA256,
+        "retrieved": re.compile(r"^\d{4}-\d{2}-\d{2}\Z"),
+    },
+    "builtin": {
+        "version": re.compile(r"^[0-9][0-9A-Za-z.+-]{0,40}\Z"),
+        "body_sha256": _SHA256,
+        "matches_public": bool,
+        "retrieved": re.compile(r"^\d{4}-\d{2}-\d{2}\Z"),
+    },
+}
+
+
+def verify_proposal(base, lock):
+    """Raise unless lock differs from base only in the upstream state.
+
+    The sync workflow's privileged job runs this on a proposal produced by its
+    unprivileged job: where upstream is fetched from and where it is vendored
+    to must come from the reviewed default branch, never from the proposal.
+    """
+    def frozen(candidate):
+        candidate = json.loads(json.dumps(candidate))
+        for name, fields in SYNC_FIELDS.items():
+            for key in fields:
+                candidate["sources"][name].pop(key, None)
+        return candidate
+
+    if frozen(base) != frozen(lock):
+        raise SyncError("the proposed lock changes more than the upstream state (hashes, commit, version, date)")
+    for name, fields in SYNC_FIELDS.items():
+        for key, shape in fields.items():
+            value = lock["sources"][name].get(key)
+            ok = isinstance(value, bool) if shape is bool else isinstance(value, str) and shape.match(value)
+            if not ok:
+                raise SyncError(f"the proposed lock has a malformed {name}.{key}")
 
 
 def verify(lock):
@@ -336,23 +441,43 @@ def main(argv=None):
     check.add_argument("--binary", help="read the built-in prompt from this local Claude Code file instead of npm")
     check.add_argument("--show-diff", action="store_true",
                        help="print the built-in body diff to stdout (local use only; never in public CI)")
-    sub.add_parser("verify", help="check vendored files against the lock (offline)")
+    verify_cmd = sub.add_parser("verify", help="check vendored files against the lock (offline)")
+    verify_cmd.add_argument("--base", help="also require that the lock differs from this earlier lock "
+                                           "only in the upstream state (used on sync proposals)")
+    fingerprint = sub.add_parser("fingerprint", help="print the identifier of a lock's upstream state (offline)")
+    fingerprint.add_argument("--lock", help="read this lock file instead of the repository's")
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "fingerprint":
+            print(state_fingerprint(load_lock(args.lock)))
+            return 0
         lock = load_lock()
         if args.command == "verify":
+            if args.base:
+                verify_proposal(load_lock(args.base), lock)
             verify(lock)
             return 0
         sources = lock["sources"]
         notes, changed = [], False
+        public_update = builtin_update = None
         if args.source in ("public", "all"):
-            changed |= check_public(sources["public"], args.apply, notes)
+            public_update = check_public(sources["public"], notes)
+            changed |= public_update is not None
         if args.source in ("builtin", "all"):
-            changed |= check_builtin(sources["builtin"], sources["public"], args.apply, notes,
-                                     binary=args.binary, show_diff=args.show_diff)
+            public_content = (public_update["content"] if public_update
+                              else (ROOT / sources["public"]["vendored_path"]).read_bytes())
+            builtin_changed, builtin_update = check_builtin(
+                sources["builtin"], public_content, notes, binary=args.binary, show_diff=args.show_diff)
+            changed |= builtin_changed
+        # Every requested source was read without error: only now write anything.
         if changed and args.apply:
-            save_lock(lock)
+            if public_update:
+                apply_public(sources["public"], public_update)
+            if builtin_update and not args.binary:  # a local file is only ever compared
+                sources["builtin"].update(builtin_update)
+            if public_update or (builtin_update and not args.binary):
+                save_lock(lock)
         summary = "\n".join(notes) + "\n"
         print(summary, end="")
         if args.summary:

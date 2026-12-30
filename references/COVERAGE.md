@@ -20,6 +20,11 @@ owner/next action and next due date. Allowed states: verified pass, verified fai
 partial, not tested, blocked, or not applicable WITH evidence and rationale.
 Missing tooling or access means blocked, not not-applicable. A scanner pass cannot
 stand in for manual review, authenticated testing or an untested environment.
+
+TOOLS.md lists, for each domain below, the `asec` profiles that inform part
+of it, and `asec report` shows what an engagement's runs reached. A completed
+profile makes a domain partial at most: record it as that, with what the
+profile does not look for.
 Never infer compliance or certification from a checklist.
 
 Map applicable requirements to exact IDs in the current stable OWASP ASVS/WSTG,

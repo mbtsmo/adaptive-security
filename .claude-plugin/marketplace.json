@@ -4,13 +4,13 @@
     "name": "mbtsmo"
   },
   "metadata": {
-    "description": "Adaptive security skill for Claude Code: backup-first security review, recurring checks and verified remediation."
+    "description": "Adaptive security skill for Claude Code: backup-first security review, recurring checks, scope-guarded scanning and verified remediation."
   },
   "plugins": [
     {
       "name": "adaptive-security",
       "source": "./",
-      "description": "Backup-first security review, recurring checks and verified remediation for authorized websites and applications."
+      "description": "Backup-first security review, recurring checks and verified remediation for authorized websites, applications, code and networks, with the scope-guarded asec toolkit."
     }
   ]
 }

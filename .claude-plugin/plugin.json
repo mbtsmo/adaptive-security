@@ -1,6 +1,6 @@
 {
   "name": "adaptive-security",
-  "description": "Backup-first security review, recurring checks and verified remediation for authorized websites and applications. Runs Anthropic's /security-review and tracks its updates.",
+  "description": "Backup-first security review, recurring checks and verified remediation for authorized websites, applications, code and networks. Runs Anthropic's /security-review and tracks its updates, and runs pinned open-source scanners through the scope-guarded asec toolkit.",
   "author": { "name": "mbtsmo" },
   "repository": "https://github.com/mbtsmo/adaptive-security",
   "license": "MIT",
