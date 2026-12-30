@@ -183,6 +183,18 @@ def check_builtin(record, kit):
 
 # -- Nuclei ------------------------------------------------------------------
 
+def _within_estimate(record, kit, profile, sent, what):
+    """A newer template set must not make a profile send more than the registry says it does.
+
+    The guard holds a run to the approved budget by that number, so the check fails as soon as it
+    is too low: measure again, then correct the estimate and the description in the registry.
+    """
+    stated = kit["tools"].profile(profile).requests["estimate"]
+    record.add(f"{what} stays within the {stated:,} requests the profile states", sent <= stated,
+               f"{sent:,} requests arrived; measure again, then correct the estimate and the description "
+               f"of the profile {profile} in tools/registry.json")
+
+
 def check_nuclei(record, kit):
     with _kit(kit, hosts=["exposed.test", "clean.test"]) as lab, HttpFixture() as decoy, \
             HttpFixture() as exposed, HttpFixture() as clean:
@@ -206,6 +218,7 @@ def check_nuclei(record, kit):
             total = clean.count()
             unsafe = sum(1 for method, _ in clean.requests if method in UNSAFE_METHODS)
             record.add("Nuclei reached the clean site", total >= 500, f"only {total} requests arrived")
+            _within_estimate(record, kit, "web-exposure", total, "the exposure scan")
             record.add("the exposure set is almost entirely read-only requests", unsafe <= total * 0.01,
                        f"{unsafe} of {total} requests were POST, PUT, DELETE or PATCH; the profile says "
                        "nearly all are GET, so review the template set")
@@ -217,6 +230,8 @@ def check_nuclei(record, kit):
                            str(_rules(lab, result)))
                 record.add("known-exploited scan reached the clean site", clean.count() - before >= 300,
                            f"only {clean.count() - before} requests arrived")
+                _within_estimate(record, kit, "web-known-exploited", clean.count() - before,
+                                 "the known-exploited scan")
 
 
 # -- testssl.sh --------------------------------------------------------------
